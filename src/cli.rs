@@ -1,5 +1,5 @@
 use crate::i18n::Language;
-use clap::{Command, Parser, Subcommand};
+use clap::{ArgAction, Command, CommandFactory, Parser, Subcommand};
 use std::ffi::OsString;
 use std::path::PathBuf;
 
@@ -99,6 +99,7 @@ impl Cli {
 /// clap 会把外部子命令之后的参数全部当作查询内容，导致 `gg ls -b` 之类的
 /// 全局选项失效。这里把外部命令后的已知全局选项移到命令之前。
 pub fn normalize_args(args: Vec<OsString>) -> Vec<OsString> {
+    let globals = GlobalOptions::from_command();
     let mut index = 1;
     while index < args.len() {
         let Some(arg) = args[index].to_str() else {
@@ -107,14 +108,14 @@ pub fn normalize_args(args: Vec<OsString>) -> Vec<OsString> {
         if arg == "--" {
             return args;
         }
-        if is_global_value_option(arg) {
+        if globals.is_value_option(arg) {
             if index + 1 < args.len() && args[index + 1].to_str() != Some("--") {
                 index += 2;
                 continue;
             }
             return args;
         }
-        if is_global_value_option_inline(arg) || is_global_flag(arg) {
+        if globals.is_value_option_inline(arg) || globals.is_flag(arg) {
             index += 1;
             continue;
         }
@@ -154,12 +155,12 @@ pub fn normalize_args(args: Vec<OsString>) -> Vec<OsString> {
             cursor += 1;
             continue;
         }
-        if is_global_flag(arg) || is_global_value_option_inline(arg) {
+        if globals.is_flag(arg) || globals.is_value_option_inline(arg) {
             moved.push(args[cursor].clone());
             cursor += 1;
             continue;
         }
-        if is_global_value_option(arg) {
+        if globals.is_value_option(arg) {
             if cursor + 1 < args.len() && args[cursor + 1].to_str() != Some("--") {
                 moved.push(args[cursor].clone());
                 moved.push(args[cursor + 1].clone());
@@ -184,31 +185,73 @@ pub fn normalize_args(args: Vec<OsString>) -> Vec<OsString> {
     result
 }
 
-fn is_global_value_option(arg: &str) -> bool {
-    matches!(arg, "--notes-dir" | "--set-editor" | "--lang")
+/// 可移到子命令之前的全局选项集合，直接从 clap 的参数定义推导，避免两处维护。
+struct GlobalOptions {
+    value_longs: Vec<String>,
+    flag_longs: Vec<String>,
+    flag_shorts: Vec<char>,
 }
 
-fn is_global_value_option_inline(arg: &str) -> bool {
-    ["--notes-dir=", "--set-editor=", "--lang="]
-        .iter()
-        .any(|prefix| arg.starts_with(prefix))
-}
-
-fn is_global_flag(arg: &str) -> bool {
-    if matches!(
-        arg,
-        "--browser" | "--edit" | "--yes" | "--help" | "--version"
-    ) {
-        return true;
+impl GlobalOptions {
+    fn from_command() -> Self {
+        let mut cmd = Cli::command();
+        cmd.build();
+        let mut options = Self {
+            value_longs: Vec::new(),
+            flag_longs: Vec::new(),
+            flag_shorts: Vec::new(),
+        };
+        for arg in cmd.get_arguments() {
+            // 自动生成的 help/version 参数不是 global，但同样需要移到外部子命令之前。
+            let movable = arg.is_global_set()
+                || matches!(
+                    arg.get_action(),
+                    ArgAction::Help
+                        | ArgAction::HelpShort
+                        | ArgAction::HelpLong
+                        | ArgAction::Version
+                );
+            if !movable {
+                continue;
+            }
+            let takes_value = arg.get_action().takes_values();
+            if let Some(long) = arg.get_long() {
+                let name = format!("--{long}");
+                if takes_value {
+                    options.value_longs.push(name);
+                } else {
+                    options.flag_longs.push(name);
+                }
+            }
+            if !takes_value && let Some(short) = arg.get_short() {
+                options.flag_shorts.push(short);
+            }
+        }
+        options
     }
-    let Some(shorts) = arg.strip_prefix('-') else {
-        return false;
-    };
-    !shorts.is_empty()
-        && !shorts.starts_with('-')
-        && shorts
-            .chars()
-            .all(|ch| matches!(ch, 'b' | 'e' | 'y' | 'h' | 'V'))
+
+    fn is_value_option(&self, arg: &str) -> bool {
+        self.value_longs.iter().any(|long| long == arg)
+    }
+
+    fn is_value_option_inline(&self, arg: &str) -> bool {
+        self.value_longs.iter().any(|long| {
+            arg.strip_prefix(long)
+                .is_some_and(|rest| rest.starts_with('='))
+        })
+    }
+
+    fn is_flag(&self, arg: &str) -> bool {
+        if self.flag_longs.iter().any(|long| long == arg) {
+            return true;
+        }
+        let Some(shorts) = arg.strip_prefix('-') else {
+            return false;
+        };
+        !shorts.is_empty()
+            && !shorts.starts_with('-')
+            && shorts.chars().all(|ch| self.flag_shorts.contains(&ch))
+    }
 }
 
 /// 本地化的分组标题；clap 要求 `&'static str`，故一次性泄漏几个短字符串。
@@ -239,8 +282,6 @@ impl Headings {
 
 /// 按语言构造本地化的 clap 命令。
 pub fn command(lang: Language) -> Command {
-    use clap::CommandFactory;
-
     let headings = Headings::new(lang);
     let mut cmd = Cli::command()
         .about(lang.cli_about())
@@ -354,5 +395,9 @@ mod tests {
             normalize(&["gg", "foo", "--unknown"]),
             ["gg", "foo", "--unknown"]
         );
+        assert_eq!(normalize(&["gg", "foo", "--help"]), ["gg", "--help", "foo"]);
+        assert_eq!(normalize(&["gg", "foo", "-V"]), ["gg", "-V", "foo"]);
+        assert_eq!(normalize(&["gg", "foo", "-by"]), ["gg", "-by", "foo"]);
+        assert_eq!(normalize(&["gg", "foo", "-c"]), ["gg", "foo", "-c"]);
     }
 }
