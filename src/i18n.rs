@@ -85,6 +85,7 @@ impl Language {
         remove_needs_confirmation() => ("非交互终端：删除不可逆，已跳过（请在交互终端执行，或加 --yes 明确授权）。", "Non-interactive terminal: removal is irreversible and was skipped (run interactively, or pass --yes).");
         remove_hint_git(repo: &str) => ("提示: {repo} 是 git 仓库，可用 `git -C {repo} restore <文件>` 找回。", "Hint: {repo} is a git repository; recover with `git -C {repo} restore <file>`.");
         save_skipped() => ("已跳过保存。", "Save skipped.");
+        save_needs_confirmation() => ("非交互终端：保存前需要确认，未保存（请在交互终端执行，或加 --yes 明确授权）。", "Non-interactive terminal: saving requires confirmation and was skipped (run interactively, or pass --yes).");
         ai_disabled() => ("已配置 ai_provider = \"none\"，AI 回退已关闭。", "ai_provider = \"none\": AI fallback is disabled.");
         ai_skipped_non_interactive() => ("非交互终端，已跳过 AI 回退（设置 ask_before_ai = false 可强制启用）。", "Non-interactive terminal: skipped AI fallback (set ask_before_ai = false to force it).");
         ai_progress(command: &str) => ("正在生成 `{command}` 的笔记", "Generating notes for `{command}`");

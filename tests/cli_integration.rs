@@ -447,6 +447,26 @@ fn unsaved_generated_note_is_still_printed() {
     assert!(!notes_dir.join("foo.md").exists());
 }
 
+#[test]
+fn non_interactive_save_confirmation_refuses_to_write() {
+    let (temp, notes_dir, mut cmd) = setup();
+    write_config(
+        &temp,
+        "language = \"zh\"\nai_provider = \"claude\"\nask_before_ai = false\nauto_save_ai = true\nask_before_save = true\n",
+    );
+    let fake_claude = create_fake_claude(&temp);
+    cmd.env("GG_CLAUDE_BIN", fake_claude).arg("foo");
+    cmd.assert()
+        .failure()
+        .code(3)
+        .stdout(predicate::str::contains("foo: test command."))
+        .stderr(predicate::str::contains("保存前需要确认"));
+    assert!(
+        !notes_dir.join("foo.md").exists(),
+        "非交互终端下不得静默保存"
+    );
+}
+
 // ---------------------------------------------------------------- 删除笔记
 
 #[test]

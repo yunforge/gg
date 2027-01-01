@@ -425,31 +425,60 @@ impl QueryService<'_> {
             .generate(command, &self.config.ai_note_language);
         spinner.stop();
         let generated = result?;
-        if self.should_save(options)? {
-            let path = notes::write_note(self.notes_dir, command, &generated, lang)?;
-            eprintln_safe!("{}", lang.note_saved(&path.display().to_string()));
-            eprintln_safe!("{}", lang.note_ready_hint(command));
-        } else {
-            eprintln_safe!("{}", lang.save_skipped());
-            self.renderer.render(&generated, options.target, command)?;
+        match self.save_decision(options)? {
+            SaveDecision::Save => {
+                let path = notes::write_note(self.notes_dir, command, &generated, lang)?;
+                eprintln_safe!("{}", lang.note_saved(&path.display().to_string()));
+                eprintln_safe!("{}", lang.note_ready_hint(command));
+                Ok(0)
+            }
+            SaveDecision::Skip => {
+                eprintln_safe!("{}", lang.save_skipped());
+                self.renderer.render(&generated, options.target, command)?;
+                Ok(0)
+            }
+            SaveDecision::RefuseNonInteractive => {
+                eprintln_safe!("{}", lang.save_needs_confirmation());
+                self.renderer.render(&generated, options.target, command)?;
+                Ok(EXIT_NOTE_NOT_FOUND)
+            }
         }
-        Ok(0)
     }
 
     /// 落盘决策：`--yes` 视为对所有询问回答「是」；未启用询问则按 `auto_save_ai`。
-    fn should_save(&self, options: QueryOptions) -> Result<bool> {
+    /// 启用了保存前确认但处于非交互终端时，视为拒绝保存。
+    fn save_decision(&self, options: QueryOptions) -> Result<SaveDecision> {
         if !self.config.ask_before_save {
-            return Ok(self.config.auto_save_ai);
+            return Ok(self.default_save_decision());
         }
         if options.assume_yes {
-            return Ok(true);
+            return Ok(SaveDecision::Save);
         }
         if !self.prompter.is_interactive() {
-            return Ok(self.config.auto_save_ai);
+            return Ok(SaveDecision::RefuseNonInteractive);
         }
-        self.prompter.confirm(
+        let confirmed = self.prompter.confirm(
             &self.config.language().ask_save_note(),
             self.config.auto_save_ai,
-        )
+        )?;
+        Ok(if confirmed {
+            SaveDecision::Save
+        } else {
+            SaveDecision::Skip
+        })
     }
+
+    fn default_save_decision(&self) -> SaveDecision {
+        if self.config.auto_save_ai {
+            SaveDecision::Save
+        } else {
+            SaveDecision::Skip
+        }
+    }
+}
+
+enum SaveDecision {
+    Save,
+    Skip,
+    RefuseNonInteractive,
 }
