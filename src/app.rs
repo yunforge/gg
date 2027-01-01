@@ -20,8 +20,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const SUGGESTION_LIMIT: usize = 5;
-/// 「没有产生任何结果」的退出码：查询未命中，或因缺少确认而未执行。
-pub const EXIT_NOTE_NOT_FOUND: u8 = 3;
+/// 「没有产生任何结果」的退出码：查询或搜索未命中，或因缺少确认、AI 不可用而未执行。
+pub const EXIT_NO_RESULT: u8 = 3;
 
 /// 未命中提示与相近建议：两条消息拼在同一行，只有建议列表换行。
 fn miss_message(command: &str, suggestions: &[String], lang: Language) -> String {
@@ -133,7 +133,7 @@ pub fn run(cli: Cli, lang: Language) -> Result<ExitCode> {
                 lang.search_no_match_name(&keyword)
             };
             eprintln_safe!("{message}");
-            Ok(ExitCode::from(EXIT_NOTE_NOT_FOUND))
+            Ok(ExitCode::from(EXIT_NO_RESULT))
         }
         Action::Query(command) => {
             let renderer = MarkdownRenderer::new(lang);
@@ -293,12 +293,12 @@ fn remove_notes(
         eprintln_safe!("{}", lang.note_not_found_alone(command));
     }
     if targets.is_empty() {
-        return Ok(EXIT_NOTE_NOT_FOUND);
+        return Ok(EXIT_NO_RESULT);
     }
     if !assume_yes {
         if !prompter.is_interactive() {
             eprintln_safe!("{}", lang.remove_needs_confirmation());
-            return Ok(EXIT_NOTE_NOT_FOUND);
+            return Ok(EXIT_NO_RESULT);
         }
         let names = targets
             .iter()
@@ -308,7 +308,7 @@ fn remove_notes(
         // 默认否定：删除不可逆，直接回车不该删掉东西。
         if !prompter.confirm(&lang.ask_remove_note(&names), false)? {
             eprintln_safe!("{}", lang.remove_cancelled());
-            return Ok(EXIT_NOTE_NOT_FOUND);
+            return Ok(EXIT_NO_RESULT);
         }
     }
     let mut removed_any = false;
@@ -326,7 +326,7 @@ fn remove_notes(
         }
     }
     if !removed_any {
-        return Ok(EXIT_NOTE_NOT_FOUND);
+        return Ok(EXIT_NO_RESULT);
     }
     if let Some(repo) = enclosing_git_repository(notes_dir) {
         eprintln_safe!("{}", lang.remove_hint_git(&repo.display().to_string()));
@@ -403,7 +403,7 @@ impl QueryService<'_> {
         let lang = self.config.language();
         if matches!(self.config.ai_invocation(), AiInvocation::Disabled) {
             eprintln_safe!("{}", lang.ai_disabled());
-            return Ok(EXIT_NOTE_NOT_FOUND);
+            return Ok(EXIT_NO_RESULT);
         }
         if let Err(err) = self.generator.check_available() {
             debug_log!("app::ai_fallback: {err:#}");
@@ -411,17 +411,17 @@ impl QueryService<'_> {
                 "{}",
                 lang.ai_command_unusable(&self.generator.description(), &format!("{err:#}"))
             );
-            return Ok(EXIT_NOTE_NOT_FOUND);
+            return Ok(EXIT_NO_RESULT);
         }
         // 非交互场景默认不得静默调用 AI；`ask_before_ai = false` 或 `--yes` 显式授权。
         if self.config.ask_before_ai && !options.assume_yes {
             if !self.prompter.is_interactive() {
                 eprintln_safe!("{}", lang.ai_skipped_non_interactive());
-                return Ok(EXIT_NOTE_NOT_FOUND);
+                return Ok(EXIT_NO_RESULT);
             }
             if !self.prompter.confirm(&lang.ask_generate_note(), true)? {
                 eprintln_safe!("{}", lang.ai_cancelled());
-                return Ok(EXIT_NOTE_NOT_FOUND);
+                return Ok(EXIT_NO_RESULT);
             }
         }
         debug_log!("app::ai_fallback: 为 `{command}` 生成笔记");
@@ -451,7 +451,7 @@ impl QueryService<'_> {
             SaveDecision::RefuseNonInteractive => {
                 eprintln_safe!("{}", lang.save_needs_confirmation());
                 self.renderer.render(&generated, options.target, command)?;
-                Ok(EXIT_NOTE_NOT_FOUND)
+                Ok(EXIT_NO_RESULT)
             }
         }
     }
