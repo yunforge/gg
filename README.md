@@ -22,6 +22,23 @@
 
 ## 安装
 
+### 下载预编译二进制
+
+从 [Releases](https://github.com/yunforge/gg/releases) 下载对应平台的压缩包，解压后把
+`gg`（Windows 为 `gg.exe`）放到 `PATH` 中。
+
+| 平台 | 目标 |
+|---|---|
+| Linux x86_64 | `x86_64-unknown-linux-gnu` |
+| Linux arm64 | `aarch64-unknown-linux-gnu` |
+| macOS Intel | `x86_64-apple-darwin` |
+| macOS Apple Silicon | `aarch64-apple-darwin` |
+| Windows x86_64 | `x86_64-pc-windows-msvc` |
+
+每个 Release 附带 `gg-<标签>-checksums.txt` 供校验下载文件。
+
+### 从源码安装
+
 ```bash
 # 安装到系统（推荐）
 cargo install --path . --force
@@ -207,6 +224,18 @@ ai_command = "my-tool --flag {prompt}"    # 或用 {prompt} 指定位置
 - `gg search` 的关键词不能为空（含只由空白组成），否则按用法错误退出（2）
 - 帮助信息与全部运行时提示均已本地化；但**命令行用法错误**（缺参数、未知选项等）
   由 `clap` 生成，目前仍为英文
+
+## 发布
+
+发布由 GitHub Actions 自动完成：
+
+1. 修改 `Cargo.toml` 中的 `version` 并提交；
+2. 打标签并推送：`git tag v0.2.0 && git push origin v0.2.0`；
+3. [Release 工作流](.github/workflows/release.yml) 会校验标签与 `Cargo.toml` 版本一致，
+   跑测试、构建各平台二进制、生成校验和并创建 GitHub Release。
+
+也可以在 Actions 页面手动触发 `Release` 工作流，填入已存在的标签重新发布（已上传的
+同名资产会被覆盖）。
 
 ## License
 
