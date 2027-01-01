@@ -7,6 +7,7 @@ use crate::utils::process::{
     Program, isolate_process_group, resolve_program, split_command_line, wait_with_timeout,
 };
 use anyhow::{Context, Result, anyhow, bail};
+use std::borrow::Cow;
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -250,13 +251,14 @@ impl AiCommand {
     }
 
     pub fn command_for(&self, prompt: &str) -> Command {
+        let prompt = prompt_for_command(prompt, self.program.uses_batch_forwarding());
         let mut command = self.program.command();
         isolate_process_group(&mut command);
         for arg in &self.args {
-            command.arg(arg.render(Some(prompt)));
+            command.arg(arg.render(Some(prompt.as_ref())));
         }
         if self.append_prompt {
-            command.arg(prompt);
+            command.arg(prompt.as_ref());
         }
         command
     }
@@ -321,6 +323,32 @@ fn truncate_stderr(text: &str) -> String {
     let mut truncated: String = text.chars().take(MAX_STDERR_CHARS).collect();
     truncated.push('…');
     truncated
+}
+
+/// 准备传给命令行的提示词。
+///
+/// Windows 批处理命令行以换行分隔命令，标准库也会拒绝含 `\r` / `\n` 的
+/// `.cmd` / `.bat` 参数；而提示词模板通常是多行文本。对批处理目标把换行
+/// 折叠成空格，避免参数被截断或启动失败；其它目标（含普通 `.exe`）保持原样。
+fn prompt_for_command(prompt: &str, batch_forwarded: bool) -> Cow<'_, str> {
+    if !batch_forwarded || !(prompt.contains('\r') || prompt.contains('\n')) {
+        return Cow::Borrowed(prompt);
+    }
+    let mut flattened = String::with_capacity(prompt.len());
+    let mut chars = prompt.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                flattened.push(' ');
+            }
+            '\n' => flattened.push(' '),
+            other => flattened.push(other),
+        }
+    }
+    Cow::Owned(flattened)
 }
 
 /// 去掉模型习惯性加上的标题，并清理行尾空格与多余空行。
@@ -452,6 +480,21 @@ mod tests {
                 AiCommand::parse("__gg_no_such_ai__", Language::Zh).unwrap_err()
             )
             .contains("__gg_no_such_ai__")
+        );
+    }
+
+    #[test]
+    fn batch_prompt_flattens_newlines_and_keeps_cmd_metacharacters() {
+        let prompt = "第一行 %s \"引号\" %PATH% & | ^ ! ( ) \\\r\n第二行\n第三行";
+        assert_eq!(prompt_for_command(prompt, false).as_ref(), prompt);
+        assert_eq!(
+            prompt_for_command(prompt, true).as_ref(),
+            "第一行 %s \"引号\" %PATH% & | ^ ! ( ) \\ 第二行 第三行"
+        );
+        assert_eq!(prompt_for_command("单行", true).as_ref(), "单行");
+        assert_eq!(
+            prompt_for_command("甲\r乙\r\n丙", true).as_ref(),
+            "甲 乙 丙"
         );
     }
 

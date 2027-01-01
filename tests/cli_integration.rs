@@ -1184,6 +1184,117 @@ fn usage_error_does_not_persist_language_or_editor() {
     assert!(!config_path.exists(), "用法错误前不应写入配置");
 }
 
+// ---------------------------------------------------------------- Windows 批处理 shim
+
+#[cfg(windows)]
+mod windows_batch {
+    use super::*;
+
+    const ARGV_ECHO_SRC: &str = r#"use std::io::Write;
+
+fn main() {
+    let out = std::env::var_os("GG_ARGV_OUT").expect("GG_ARGV_OUT not set");
+    let mut file = std::fs::File::create(out).expect("create argv output");
+    for arg in std::env::args().skip(1) {
+        file.write_all(arg.as_bytes()).expect("write arg");
+        file.write_all(b"\0").expect("write separator");
+    }
+}
+"#;
+
+    const PROMPT_TEMPLATE: &str = "含 %s 与 printf '%s' \"引号\" %PATH% & | < > ^ ! ( ) \\\r\n第二行 {{command}} / {{language}}";
+
+    fn compile_argv_echo(dir: &Path) -> PathBuf {
+        let source = dir.join("argv-echo.rs");
+        let exe = dir.join("argv-echo.exe");
+        fs::write(&source, ARGV_ECHO_SRC).expect("写 argv 回显源码");
+        let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+        let output = std::process::Command::new(rustc)
+            .args(["--edition=2021", "-o"])
+            .arg(&exe)
+            .arg(&source)
+            .output()
+            .expect("运行 rustc");
+        assert!(
+            output.status.success(),
+            "编译 argv 回显程序失败: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        exe
+    }
+
+    fn read_argv(path: &Path) -> Vec<String> {
+        let raw = fs::read(path).expect("读取参数记录");
+        raw.split(|byte| *byte == 0)
+            .filter(|chunk| !chunk.is_empty())
+            .map(|chunk| String::from_utf8(chunk.to_vec()).expect("参数应为 UTF-8"))
+            .collect()
+    }
+
+    /// 与 npm cmd-shim 一样通过 `%*` 转发参数；目录名带空格，顺带验证脚本路径的引号处理。
+    fn write_cmd_shim(root: &Path, argv_echo: &Path) -> PathBuf {
+        let dir = root.join("dir with space");
+        fs::create_dir_all(&dir).expect("创建 shim 目录");
+        let path = dir.join("fake-ai.cmd");
+        let body = format!(
+            "@echo off\r\n\"{}\" %*\r\nif errorlevel 1 exit /b 9\r\necho shim-note-ok\r\n",
+            argv_echo.display()
+        );
+        fs::write(&path, body).expect("写假 AI shim");
+        path
+    }
+
+    #[test]
+    fn ai_prompt_with_cmd_metacharacters_reaches_a_cmd_shim_intact() {
+        let (temp, notes_dir, mut cmd) = setup();
+        let argv_echo = compile_argv_echo(temp.path());
+        let shim = write_cmd_shim(temp.path(), &argv_echo);
+        let config_dir = temp.path().join("appdata").join("gg");
+        fs::create_dir_all(&config_dir).expect("创建配置目录");
+        fs::write(config_dir.join("AGENTS.md"), PROMPT_TEMPLATE).expect("写提示词模板");
+
+        let expected_prompt =
+            "含 %s 与 printf '%s' \"引号\" %PATH% & | < > ^ ! ( ) \\ 第二行 foo / zh-CN";
+        let shim_spec = shim.display();
+        let argv_file = temp.path().join("argv.bin");
+
+        write_config(
+            &temp,
+            &format!(
+                "language = \"zh\"\nai_provider = \"none\"\nai_command = '\"{shim_spec}\" --fixed'\nask_before_ai = false\nauto_save_ai = false\n"
+            ),
+        );
+        cmd.env("GG_ARGV_OUT", &argv_file).arg("foo");
+        cmd.assert()
+            .success()
+            .stdout(predicate::str::contains("shim-note-ok"));
+        assert_eq!(
+            read_argv(&argv_file),
+            vec!["--fixed".to_string(), expected_prompt.to_string()]
+        );
+
+        fs::remove_file(&argv_file).expect("清除上次参数记录");
+        write_config(
+            &temp,
+            &format!(
+                "language = \"zh\"\nai_provider = \"none\"\nai_command = '\"{shim_spec}\" --prompt={{prompt}} --tail'\nask_before_ai = false\nauto_save_ai = false\n"
+            ),
+        );
+        let mut cmd = command_for(&temp);
+        cmd.arg("--notes-dir")
+            .arg(&notes_dir)
+            .env("GG_ARGV_OUT", &argv_file)
+            .arg("foo");
+        cmd.assert()
+            .success()
+            .stdout(predicate::str::contains("shim-note-ok"));
+        assert_eq!(
+            read_argv(&argv_file),
+            vec![format!("--prompt={expected_prompt}"), "--tail".to_string()]
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn stdout_write_failure_exits_with_runtime_error() {

@@ -3,7 +3,7 @@
 use crate::i18n::Language;
 use anyhow::{Context, Result, anyhow, bail};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
@@ -76,24 +76,23 @@ pub struct Program {
 }
 
 impl Program {
-    /// 构造用于启动的 [`Command`]；Windows 的 `.cmd` / `.bat` 经 `cmd.exe` 转发。
+    /// 构造用于启动的 [`Command`]。
+    ///
+    /// Windows 上 `.cmd` / `.bat` 无法被 `CreateProcess` 直接执行，标准库会
+    /// 识别这类脚本并改经 `cmd.exe` 执行，同时按 cmd 的规则转义参数。不要再
+    /// 手动拼 `cmd /C`：普通参数的引号规则不适用于 cmd，提示词中的 `%` 等
+    /// 会被 cmd 再次展开或截断。
     pub fn command(&self) -> Command {
-        let is_windows_script = cfg!(windows)
-            && self
-                .bin
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| {
-                    ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
-                });
-        if is_windows_script {
-            let mut command = Command::new("cmd");
-            command.arg("/C").arg(&self.bin).args(&self.args);
-            return command;
-        }
         let mut command = Command::new(&self.bin);
         command.args(&self.args);
         command
+    }
+
+    /// 是否由 `cmd.exe` 按批处理方式转发执行（Windows 的 `.cmd` / `.bat`）。
+    ///
+    /// 批处理命令行受 cmd 语法限制，调用方需要据此调整参数内容（如折叠换行）。
+    pub fn uses_batch_forwarding(&self) -> bool {
+        cfg!(windows) && is_batch_script(&self.bin)
     }
 
     /// 把参数拼成命令行字符串，仅用于错误提示。
@@ -102,6 +101,13 @@ impl Program {
         parts.extend(self.args.iter().cloned());
         parts.join(" ")
     }
+}
+
+/// 按扩展名判断是否为 Windows 批处理脚本（不区分大小写）。
+fn is_batch_script(bin: &Path) -> bool {
+    bin.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
 }
 
 /// 解析可执行命令字符串；可执行文件必须真实存在。
@@ -253,6 +259,22 @@ mod tests {
             assert_eq!(expand_tilde("~/x"), home.join("x"));
             assert_eq!(expand_tilde("~\\x"), home.join("x"));
         }
+    }
+
+    #[test]
+    fn detects_batch_scripts_only_on_windows() {
+        assert!(is_batch_script(Path::new(r"C:\Tools\claude.CMD")));
+        assert!(is_batch_script(Path::new(r"C:\Tools\tool.bat")));
+        assert!(!is_batch_script(Path::new(r"C:\Tools\claude.exe")));
+        assert!(!is_batch_script(Path::new(r"C:\Tools\claude.ps1")));
+        assert!(!is_batch_script(Path::new(r"C:\Tools\cmd")));
+
+        let program = |bin: &str| Program {
+            bin: PathBuf::from(bin),
+            args: Vec::new(),
+        };
+        assert_eq!(program("claude.cmd").uses_batch_forwarding(), cfg!(windows));
+        assert!(!program("claude.exe").uses_batch_forwarding());
     }
 
     #[cfg(unix)]
