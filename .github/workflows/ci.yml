@@ -43,6 +43,21 @@ jobs:
           command: check
           arguments: --all-features
 
+  doc:
+    # rustdoc 警告视为错误；--doc 补齐 --all-targets 不覆盖的 doctest
+    # （当前为 0 个，但文档示例一旦加入就需要这里把关）。
+    name: doc（-D warnings + doctest）
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - run: cargo doc --locked --no-deps
+      - run: cargo test --locked --doc
+
   cross-check:
     # 单独一个 job：这里的失败明确指向「某个平台分支编译不过」，
     # 不会被 fmt/clippy 的失败混淆。项目里有大量平台门控代码
