@@ -1,5 +1,5 @@
 [package]
-name = "gg"
+name = "gg-note"
 version = "0.2.0"
 edition = "2024"
 rust-version = "1.88"
@@ -9,6 +9,12 @@ repository = "https://github.com/yunforge/gg"
 readme = "README.md"
 keywords = ["cli", "notes", "man", "markdown", "cheatsheet"]
 categories = ["command-line-utilities"]
+
+# crate 名为 gg-note（crates.io 上 gg 已被占用），但命令名保持 gg，
+# 与 ripgrep 包 → rg 命令同理，避免改变用户的 PATH 习惯和数据目录。
+[[bin]]
+name = "gg"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.106"
