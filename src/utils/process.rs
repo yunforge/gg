@@ -32,6 +32,9 @@ pub fn wait_with_timeout(child: &mut Child, timeout: Duration) -> io::Result<Opt
 }
 
 /// 终止子进程及后代：Windows 批处理会留下仍持有管道的孙进程。
+///
+/// Unix 上依赖子进程以独立进程组启动（见 [`isolate_process_group`]）；
+/// 若未隔离，只能杀掉直接子进程，孙进程仍会残留。
 fn terminate(child: &mut Child) {
     #[cfg(target_os = "windows")]
     {
@@ -40,8 +43,29 @@ fn terminate(child: &mut Child) {
             .args(["/F", "/T", "/PID", &pid])
             .output();
     }
+    #[cfg(unix)]
+    if let Ok(raw) = i32::try_from(child.id())
+        && let Some(pgid) = rustix::process::Pid::from_raw(raw)
+    {
+        // 在回收子进程前杀进程组，避免 pid 被复用后误伤无关进程。
+        let _ = rustix::process::kill_process_group(pgid, rustix::process::Signal::KILL);
+    }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// 让命令在独立进程组中启动，使超时终止能清理包装脚本留下的孙进程（Unix）。
+///
+/// 仅适用于不直接占用终端的子进程（如 AI 命令）；交互式编辑器若脱离前台
+/// 进程组，会因终端的作业控制而收不到中断、甚至被挂起。
+pub fn isolate_process_group(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = command;
 }
 
 /// 解析后的可执行程序：真实路径 + 独立参数。
@@ -246,11 +270,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn wait_with_timeout_kills_hung_process() {
-        let mut child = std::process::Command::new("sh")
-            .arg("-c")
-            .arg("sleep 60")
-            .spawn()
-            .expect("启动 sh");
+        let mut command = std::process::Command::new("sh");
+        command.arg("-c").arg("sleep 60");
+        isolate_process_group(&mut command);
+        let mut child = command.spawn().expect("启动 sh");
         let started = Instant::now();
         assert!(
             wait_with_timeout(&mut child, Duration::from_millis(150))
@@ -259,5 +282,51 @@ mod tests {
         );
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(child.try_wait().expect("try_wait").is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn wait_with_timeout_kills_grandchildren_in_process_group() {
+        use std::io::{BufRead, BufReader};
+        use std::process::Stdio;
+
+        let mut command = std::process::Command::new("sh");
+        command
+            .args(["-c", "sleep 60 & echo $!; wait"])
+            .stdout(Stdio::piped());
+        isolate_process_group(&mut command);
+        let mut child = command.spawn().expect("启动 sh");
+        let stdout = child.stdout.take().expect("stdout 管道");
+        let mut line = String::new();
+        BufReader::new(stdout)
+            .read_line(&mut line)
+            .expect("读取孙进程 pid");
+        let grandchild = line.trim().parse::<u32>().expect("解析孙进程 pid");
+
+        assert!(
+            wait_with_timeout(&mut child, Duration::from_millis(150))
+                .expect("等待")
+                .is_none()
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while process_is_alive(grandchild) {
+            assert!(Instant::now() < deadline, "孙进程 {grandchild} 仍在运行");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// 僵尸进程已不再运行；容器里的 PID 1 可能不会立刻回收孤儿进程。
+    #[cfg(target_os = "linux")]
+    fn process_is_alive(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            Ok(stat) => {
+                let state = stat
+                    .rsplit_once(')')
+                    .and_then(|(_, rest)| rest.split_whitespace().next());
+                !matches!(state, Some("Z") | Some("X"))
+            }
+            Err(_) => false,
+        }
     }
 }

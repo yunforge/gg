@@ -3,7 +3,9 @@
 use crate::config::AiInvocation;
 use crate::i18n::Language;
 use crate::utils::debug_log;
-use crate::utils::process::{Program, resolve_program, split_command_line, wait_with_timeout};
+use crate::utils::process::{
+    Program, isolate_process_group, resolve_program, split_command_line, wait_with_timeout,
+};
 use anyhow::{Context, Result, anyhow, bail};
 use std::fs;
 use std::io::Read;
@@ -249,6 +251,7 @@ impl AiCommand {
 
     pub fn command_for(&self, prompt: &str) -> Command {
         let mut command = self.program.command();
+        isolate_process_group(&mut command);
         for arg in &self.args {
             command.arg(arg.render(Some(prompt)));
         }

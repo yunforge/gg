@@ -246,6 +246,7 @@ dependencies = [
  "humantime",
  "predicates",
  "pulldown-cmark",
+ "rustix",
  "serde",
  "strsim",
  "tempfile",

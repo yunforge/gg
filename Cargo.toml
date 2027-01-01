@@ -25,6 +25,10 @@ toml_edit = "0.25"
 unicode-width = "0.2"
 which = "8.0.7"
 
+# 超时终止 AI 子进程时需连同其进程组一起杀死；用安全 API 维持 `unsafe_code = "forbid"`。
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.7", features = ["process"] }
+
 [dev-dependencies]
 assert_cmd = "2.2.2"
 predicates = "3.1.4"
