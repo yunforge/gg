@@ -58,6 +58,29 @@ jobs:
       - run: cargo doc --locked --no-deps
       - run: cargo test --locked --doc
 
+  coverage:
+    # 覆盖率基线参考，不做硬门禁（无最低百分比要求）。
+    # 结果上传 Codecov：趋势图 + PR diff 注释，详见 codecov.yml。
+    name: coverage（基线参考）
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          # cargo-llvm-cov 需要 llvm-tools 生成 profile 数据
+          components: llvm-tools-preview
+      - uses: taiki-e/install-action@3e258e9f8bebcb4a8b78db183a4c155b8469827b # v2
+        with:
+          tool: cargo-llvm-cov
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+      - run: cargo llvm-cov --locked --all-targets --lcov --output-path lcov.info
+      - uses: codecov/codecov-action@04b047e8bb82a0c002c8312c1c880fbc6a999d45 # v5
+        with:
+          files: lcov.info
+          # 公开仓库无需 token；失败不影响 PR 状态（只是基线参考）。
+          fail_ci_if_error: false
+
   cross-check:
     # 单独一个 job：这里的失败明确指向「某个平台分支编译不过」，
     # 不会被 fmt/clippy 的失败混淆。项目里有大量平台门控代码

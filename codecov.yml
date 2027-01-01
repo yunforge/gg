@@ -1,0 +1,16 @@
+# Codecov 配置：覆盖率只做基线参考，不做硬门禁。
+# 本地生成报告：cargo llvm-cov --lcov
+codecov:
+  # 公开仓库匿名上传偶尔需要 fallback
+  require_ci_to_pass: false
+
+coverage:
+  status:
+    # 关闭所有阻塞 PR 的 status check，仅保留信息展示。
+    project: off
+    patch: off
+
+comment:
+  layout: "condensed_header, diff, files"
+  behavior: default
+  require_changes: false
