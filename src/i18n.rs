@@ -26,8 +26,6 @@ impl<'de> Deserialize<'de> for Language {
 }
 
 impl Language {
-    pub const ALL: [Language; 2] = [Language::Zh, Language::En];
-
     /// 宽松解析，用于命令行 `--lang` 输入。
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
@@ -90,7 +88,6 @@ impl Language {
         ai_skipped_non_interactive() => ("非交互终端，已跳过 AI 回退（设置 ask_before_ai = false 可强制启用）。", "Non-interactive terminal: skipped AI fallback (set ask_before_ai = false to force it).");
         ai_progress(command: &str) => ("正在生成 `{command}` 的笔记", "Generating notes for `{command}`");
         ai_timeout(seconds: u64) => ("AI 在 {seconds} 秒内未返回，已终止进程（可调整 ai_timeout_seconds，设为 0 表示不限制）。", "AI did not return within {seconds}s and was terminated (tune ai_timeout_seconds; 0 disables the limit).");
-        ai_tool_missing(tool: &str) => ("未找到 AI 命令行工具 `{tool}`，已跳过 AI 回退（可用 ai_provider 或 ai_command 配置）。", "AI command `{tool}` not found, skipped AI fallback (configure ai_provider or ai_command).");
         ai_command_unusable(tool: &str, reason: &str) => ("AI 命令行工具 `{tool}` 不可用：{reason}（已跳过 AI 回退，可用 ai_provider 或 ai_command 配置）", "AI command `{tool}` is unusable: {reason} (skipped AI fallback; configure ai_provider or ai_command)");
         ask_generate_note() => ("可尝试生成该笔记。是否继续查询？", "Generate this note?");
         ai_cancelled() => ("已取消 AI 查询。", "AI query cancelled.");
@@ -154,8 +151,6 @@ impl Language {
         ai_command_empty() => ("AI 命令行不能为空", "AI command line cannot be empty");
         ai_command_prompt_as_program() => ("`{{prompt}}` 不能出现在可执行文件名中，请把可执行文件写在占位符之前", "`{{prompt}}` cannot appear in the executable name; put the executable before the placeholder");
         ai_output_too_large(limit_mb: u64) => ("AI 输出过大（超过 {limit_mb} MiB 限制）", "AI output is too large (exceeds the {limit_mb} MiB limit)");
-        ai_command_head_parse_failed(head: &str, placeholder: &str) => ("无法解析 `{head}`（`{placeholder}` 之前的命令）", "Cannot parse `{head}` (the command before `{placeholder}`)");
-        ai_command_tail_parse_failed(tail: &str, placeholder: &str) => ("无法解析 `{tail}`（`{placeholder}` 之后的参数）", "Cannot parse `{tail}` (the arguments after `{placeholder}`)");
         ai_resolve_failed(spec: &str) => ("无法定位 AI 命令行工具（ai_command / ai_provider 的实际命令为 `{spec}`）", "Cannot locate the AI command-line tool (ai_command / ai_provider resolves to `{spec}`)");
         ai_pipe_missing(stream: &str) => ("无法获取 AI 命令的 {stream} 管道", "Cannot capture the AI command's {stream} pipe");
         ai_output_read_failed() => ("无法读取 AI 输出", "Failed to read the AI output");

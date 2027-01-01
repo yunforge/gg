@@ -74,16 +74,6 @@ impl AiNoteGenerator {
         self.resolve().map(|_| ())
     }
 
-    pub fn is_available(&self) -> bool {
-        match self.check_available() {
-            Ok(()) => true,
-            Err(err) => {
-                debug_log!("ai::is_available: {err:#}");
-                false
-            }
-        }
-    }
-
     fn resolve(&self) -> Result<AiCommand> {
         let spec = self
             .spec

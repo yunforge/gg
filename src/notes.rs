@@ -254,17 +254,6 @@ pub fn remove_note_file(path: &Path, lang: Language) -> Result<bool> {
     }
 }
 
-/// 删除笔记文件；返回 `false` 表示该命令本来就没有笔记。
-pub fn remove_note(notes_dir: &Path, command: &str, lang: Language) -> Result<bool> {
-    let mut removed = false;
-    for path in resolve_note_paths(notes_dir, command) {
-        if remove_note_file(&path, lang)? {
-            removed = true;
-        }
-    }
-    Ok(removed)
-}
-
 /// 列出笔记命令，同时返回无法读取而被跳过的条目。
 pub fn scan_commands(notes_dir: &Path, lang: Language) -> Result<Found<String>> {
     if !notes_dir.exists() {
@@ -546,7 +535,9 @@ mod tests {
         let ensured = ensure_note_file(temp.path(), "foo", Language::Zh).expect("已有");
         assert!(!ensured.created);
         assert_eq!(ensured.path, temp.path().join("foo.MD"));
-        assert!(remove_note(temp.path(), "foo", Language::Zh).expect("删除"));
+        for path in resolve_note_paths(temp.path(), "foo") {
+            assert!(remove_note_file(&path, Language::Zh).expect("删除"));
+        }
         assert!(!temp.path().join("foo.MD").exists());
 
         fs::write(temp.path().join("bad name.md"), "# bad\n").expect("写非法名称");
@@ -585,7 +576,9 @@ mod tests {
             resolve_note_paths(temp.path(), "foo"),
             vec![temp.path().join("foo.md"), temp.path().join("foo.MD")]
         );
-        assert!(remove_note(temp.path(), "foo", Language::Zh).expect("删除"));
+        for path in resolve_note_paths(temp.path(), "foo") {
+            assert!(remove_note_file(&path, Language::Zh).expect("删除"));
+        }
         assert!(!temp.path().join("foo.md").exists());
         assert!(!temp.path().join("foo.MD").exists());
         assert!(
