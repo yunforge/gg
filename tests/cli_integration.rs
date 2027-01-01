@@ -336,6 +336,28 @@ fn missing_configured_editor_falls_through_to_env_editor() {
 }
 
 #[test]
+fn malformed_configured_editor_is_reported_as_parse_error_not_missing() {
+    let (temp, notes_dir, mut cmd) = setup();
+    write_note(&notes_dir, "ls", "# ls\n");
+    let marker = temp.path().join("env-editor-ran");
+    let env_editor = write_fake_tool(
+        temp.path(),
+        "env-editor",
+        &format!("#!/bin/sh\necho \"$1\" > {}\n", marker.display()),
+        &format!("@echo off\r\necho %1 > \"{}\"\r\n", marker.display()),
+    );
+    write_config(&temp, "language = \"zh\"\neditor = \"\\\"vim\"\n");
+    cmd.env("GG_EDITOR", &env_editor).args(["--edit", "ls"]);
+    cmd.assert()
+        .success()
+        .stderr(predicate::str::contains("无法解析"))
+        .stderr(predicate::str::contains("引号"))
+        .stderr(predicate::str::contains("不存在").not());
+    let recorded = fs::read_to_string(&marker).expect("GG_EDITOR 指定的编辑器应被调用");
+    assert!(recorded.contains("ls.md"), "实际: {recorded}");
+}
+
+#[test]
 fn failing_editor_is_reported_instead_of_silently_falling_back() {
     let (temp, notes_dir, mut cmd) = setup();
     write_note(&notes_dir, "ls", "# ls\n");

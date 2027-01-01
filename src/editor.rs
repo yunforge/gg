@@ -4,7 +4,7 @@ use crate::i18n::Language;
 use crate::utils::debug_log;
 use crate::utils::eprintln_safe;
 use crate::utils::platform::{self, OpenTarget};
-use crate::utils::process::{Program, resolve_program};
+use crate::utils::process::{Program, resolve_program, split_command_line};
 use anyhow::{Context, Result, bail};
 use std::env;
 use std::path::Path;
@@ -14,6 +14,8 @@ use std::path::Path;
 enum EditorFailure {
     /// 无法定位可执行文件，可以安全地回退到下一个候选。
     NotInstalled(anyhow::Error),
+    /// 命令字符串本身无法解析（如引号不配对），与「未安装」区分开提示。
+    InvalidSpec(anyhow::Error),
     /// 编辑器确实运行过但以失败告终，此时不应再开第二个编辑器。
     RunFailed(anyhow::Error),
 }
@@ -52,6 +54,15 @@ impl SystemEditor {
                     eprintln_safe!("{message}");
                     debug_log!("editor::open: `{spec}` 无法定位: {err:#}");
                 }
+                Err(EditorFailure::InvalidSpec(err)) => {
+                    let message = if from_config {
+                        self.lang.configured_editor_invalid(spec)
+                    } else {
+                        self.lang.env_editor_invalid(spec)
+                    };
+                    eprintln_safe!("{message}");
+                    debug_log!("editor::open: `{spec}` 无法解析: {err:#}");
+                }
                 Err(EditorFailure::RunFailed(err)) => {
                     return Err(err).context(self.lang.editor_launch_failed(spec));
                 }
@@ -71,6 +82,12 @@ pub fn spec_problem(spec: &str, lang: Language) -> Option<String> {
 }
 
 fn try_editor(spec: &str, path: &Path, lang: Language) -> std::result::Result<(), EditorFailure> {
+    // 引号不配对等语法错误不是「未安装」，单独归类以免给出误导提示。
+    let tokens = split_command_line(spec, lang).map_err(EditorFailure::InvalidSpec)?;
+    if tokens.is_empty() {
+        let err = anyhow::anyhow!("{}", lang.program_empty());
+        return Err(EditorFailure::InvalidSpec(err));
+    }
     let program = resolve_program(spec, lang).map_err(EditorFailure::NotInstalled)?;
     run_editor(&program, path, lang).map_err(EditorFailure::RunFailed)
 }
@@ -123,7 +140,7 @@ fn open_with_system_default(path: &Path, lang: Language) -> Result<()> {
                 Err(EditorFailure::NotInstalled(err)) => {
                     debug_log!("editor::open_with_system_default: 未找到 `{editor}`: {err:#}");
                 }
-                Err(EditorFailure::RunFailed(err)) => {
+                Err(EditorFailure::InvalidSpec(err) | EditorFailure::RunFailed(err)) => {
                     return Err(err).context(lang.editor_launch_failed(editor));
                 }
             }

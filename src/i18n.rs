@@ -103,6 +103,8 @@ impl Language {
         wsl_opener_failed(target: &str, tried: &str) => ("WSL 无法打开 Windows {target}。已尝试: {tried}。\n建议: 1) 确认 WSL 互操作已开启; 2) 将 /mnt/c/Windows/System32 加入 PATH; 3) 安装 wslu 并确保 wslview 可用。", "WSL could not open a Windows {target}. Tried: {tried}.\nSuggestions: 1) enable WSL interop; 2) add /mnt/c/Windows/System32 to PATH; 3) install wslu so wslview is available.");
         configured_editor_missing(editor: &str) => ("配置的编辑器 `{editor}` 不存在，尝试系统默认编辑器。", "Configured editor `{editor}` not found; falling back to the system default.");
         env_editor_missing(editor: &str) => ("环境变量指定的编辑器 `{editor}` 不存在，尝试系统默认编辑器。", "Editor `{editor}` from environment not found; falling back to the system default.");
+        configured_editor_invalid(editor: &str) => ("配置的编辑器 `{editor}` 无法解析（请检查引号是否配对），尝试其他编辑器。", "Configured editor `{editor}` cannot be parsed (check that quotes are balanced); trying another editor.");
+        env_editor_invalid(editor: &str) => ("环境变量指定的编辑器 `{editor}` 无法解析（请检查引号是否配对），尝试其他编辑器。", "Editor `{editor}` from environment cannot be parsed (check that quotes are balanced); trying another editor.");
         editor_launch_failed(editor: &str) => ("编辑器 `{editor}` 执行失败，未回退到其他编辑器", "editor `{editor}` failed; not falling back to another editor");
         no_editor_found() => ("未找到可用的编辑器。请设置 GG_EDITOR/EDITOR/VISUAL，或安装 nvim/vim/helix/nano。", "No usable editor found. Set GG_EDITOR/EDITOR/VISUAL or install nvim/vim/helix/nano.");
         terminal_editor_needs_terminal() => ("非交互终端：不会自动启动终端编辑器（nvim/vim 这类需要终端）。请在交互终端中执行，或用 `--set-editor` 指定无需终端的编辑器", "Non-interactive terminal: not starting a terminal editor (nvim/vim need a TTY). Run in an interactive terminal, or set an editor that does not need one with `--set-editor`");
