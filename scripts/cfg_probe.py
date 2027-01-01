@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """逐平台编译探针：在没有交叉工具链的机器上验证各平台分支。
 
+状态：CI 未使用（历史遗留）。CI 的 cross-check job 已用真实
+Windows/macOS 工具链做 cargo check -D warnings，覆盖面严格优于本脚本，
+本脚本仅在没有 rustup 的裸机上应急。局限见下文。
+
 本机没有 rustup、也没有 windows/macos 的 std，无法真正交叉编译。但本项目的
 平台差异基本只体现为「调哪个可执行文件」「写哪种脚本」，用的都是可移植 API。
 于是按平台**逐个**改写 cfg 门控后编译：

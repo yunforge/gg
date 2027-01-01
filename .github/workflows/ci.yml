@@ -88,6 +88,10 @@ jobs:
     name: 其它平台分支的检查
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # 真实 Windows/macOS 目标的编译告警 Linux 上的 lint job 查不到，
+    # 一律当错误，拦住平台分支特有的未使用导入/变量/死代码。
+    env:
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable

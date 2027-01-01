@@ -519,7 +519,18 @@ mod tests {
         fs::write(&first.path, "# ls\n").expect("写");
         let second = ensure_note_file(temp.path(), "ls", Language::Zh).expect("已有");
         assert!(!second.created && fs::read_to_string(&second.path).expect("读") == "# ls\n");
+        // written 的路径只在下面的 unix 权限断言里用到；拆开绑定，
+        // 否则 Windows/macOS 下报 unused variable（CI 交叉检查 -D warnings）。
+        #[cfg(unix)]
         let written = write_note(
+            temp.path(),
+            "grep",
+            "# grep\n\n递归搜索目录\n",
+            Language::Zh,
+        )
+        .expect("写");
+        #[cfg(not(unix))]
+        write_note(
             temp.path(),
             "grep",
             "# grep\n\n递归搜索目录\n",
