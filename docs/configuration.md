@@ -52,8 +52,7 @@ ai_timeout_seconds = 180  # AI 最长等待秒数，0 表示不限制
 
 ```bash
 $ gg rsyns
-未找到命令 `rsyns`，推荐:
-rsync
+未找到命令 `rsyns`。
 $ gg rsync
 ⠹ 正在生成 `rsync` 的笔记 [3s]
 已保存笔记: ~/.config/gg/notes/rsync.md

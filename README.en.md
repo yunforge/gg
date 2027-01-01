@@ -22,7 +22,6 @@ have an AI generate one and save it for you.
 | **Browser rendering** | `-b` opens a styled page: manual-style layout, syntax highlighting, light/dark adaptive |
 | **Edit / Remove** | `-e` opens the note in your editor; `gg rm <command>` deletes (with confirmation) |
 | **AI generation** | Generates notes on miss; supports claude / codex / gemini or a custom command, and can be disabled |
-| **Similar suggestions** | Suggests similarly spelled command names on miss |
 | **Bilingual UI** | `--lang zh\|en` localizes help text and all messages |
 
 More documentation (in Chinese):
