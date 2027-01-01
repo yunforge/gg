@@ -4,14 +4,14 @@ use crate::config::AiInvocation;
 use crate::i18n::Language;
 use crate::utils::debug_log;
 use crate::utils::process::{
-    Program, isolate_process_group, resolve_program, split_command_line, wait_with_timeout,
+    Program, isolate_process_group, resolve_program, split_command_line, terminate,
 };
 use anyhow::{Context, Result, anyhow, bail};
 use std::borrow::Cow;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -27,6 +27,9 @@ const MAX_AI_OUTPUT_BYTES: u64 = MAX_AI_OUTPUT_MIB * 1024 * 1024;
 
 /// 错误详情中保留的 stderr 字符数。
 const MAX_STDERR_CHARS: usize = 2000;
+
+/// 轮询子进程退出状态与读取事件的间隔。
+const WAIT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// 内置提示词；配置目录下的 `AGENTS.md` 可覆盖它。
 const DEFAULT_PROMPT: &str = include_str!("assets/default_prompt.md");
@@ -123,30 +126,19 @@ impl AiNoteGenerator {
             .take()
             .ok_or_else(|| anyhow!("{}", self.lang.ai_pipe_missing("stderr")))?;
 
-        // 等待退出的同时持续读取，否则输出填满管道缓冲区会死锁。
-        let stdout_reader = spawn_reader(stdout);
-        let stderr_reader = spawn_reader(stderr);
-        let status = match self.timeout {
-            Some(timeout) => {
-                wait_with_timeout(&mut child, timeout.saturating_sub(started.elapsed()))?
-            }
-            None => Some(child.wait().context(self.lang.ai_wait_failed())?),
-        };
-        let Some(status) = status else {
-            let seconds = self.timeout.unwrap_or_default().as_secs();
-            bail!("{}", self.lang.ai_timeout(seconds));
-        };
-        let stdout_bytes = receive_reader(stdout_reader, self.timeout, started, self.lang)?;
-        let stderr_bytes = receive_reader(stderr_reader, self.timeout, started, self.lang)?;
-        if stdout_bytes.len() as u64 > MAX_AI_OUTPUT_BYTES {
-            bail!("{}", self.lang.ai_output_too_large(MAX_AI_OUTPUT_MIB));
-        }
-        let stderr_text = truncate_stderr(String::from_utf8_lossy(&stderr_bytes).trim());
+        // 边等待退出边接收输出；任一输出流超限时立即终止进程并优先报输出过大。
+        let (sender, receiver) = mpsc::channel();
+        spawn_reader(stdout, StreamKind::Stdout, sender.clone());
+        spawn_reader(stderr, StreamKind::Stderr, sender.clone());
+        drop(sender);
+        let output = collect_output(&mut child, receiver, self.timeout, started, self.lang)?;
+        let stderr_text = truncate_stderr(String::from_utf8_lossy(&output.stderr).trim());
         if !stderr_text.is_empty() {
             debug_log!("ai::generate: stderr: {stderr_text}");
         }
-        if !status.success() {
-            let code = status
+        if !output.status.success() {
+            let code = output
+                .status
                 .code()
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "signal".to_string());
@@ -157,7 +149,7 @@ impl AiNoteGenerator {
             };
             bail!("{}", self.lang.ai_failed(&detail));
         }
-        let content = String::from_utf8(stdout_bytes)
+        let content = String::from_utf8(output.stdout)
             .map_err(|_| anyhow!("{}", self.lang.ai_output_not_utf8()))?;
         let trimmed = sanitize_generated_note(&content);
         if trimmed.trim().is_empty() {
@@ -273,47 +265,182 @@ impl AiCommand {
     }
 }
 
+/// 输出流类型，用于区分 stdout 与 stderr 的读取结果。
+#[derive(Clone, Copy)]
+enum StreamKind {
+    Stdout,
+    Stderr,
+}
+
+/// 单个输出流的读取结果：完整内容或超过上限。
+enum StreamOutcome {
+    Complete(Vec<u8>),
+    TooLarge,
+}
+
+/// 读取线程上报给主流程的事件。
+struct ReaderMessage {
+    kind: StreamKind,
+    result: io::Result<StreamOutcome>,
+}
+
+/// 子进程退出状态与两路输出的最终内容。
+#[derive(Debug)]
+struct CapturedOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// 启动读取线程，读满上限后立即上报超限；上限内读到 EOF 才上报内容。
 fn spawn_reader<R: Read + Send + 'static>(
     mut source: R,
-) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
-    let (sender, receiver) = mpsc::channel();
+    kind: StreamKind,
+    sender: mpsc::Sender<ReaderMessage>,
+) {
     std::thread::spawn(move || {
         let mut buffer = Vec::new();
         let result = source
             .by_ref()
             .take(MAX_AI_OUTPUT_BYTES + 1)
             .read_to_end(&mut buffer)
-            .map(|_| buffer);
-        let _ = sender.send(result);
+            .map(|_| {
+                if buffer.len() as u64 > MAX_AI_OUTPUT_BYTES {
+                    StreamOutcome::TooLarge
+                } else {
+                    StreamOutcome::Complete(buffer)
+                }
+            });
+        let _ = sender.send(ReaderMessage { kind, result });
     });
-    receiver
 }
 
-fn receive_reader(
-    receiver: mpsc::Receiver<std::io::Result<Vec<u8>>>,
+/// 等待子进程退出并收集两路输出。
+///
+/// 超限或读取失败时立即终止子进程，避免子进程先因管道关闭得到 EPIPE
+/// 而被误报为普通调用失败，也避免它继续写入直到超时。
+fn collect_output(
+    child: &mut Child,
+    receiver: mpsc::Receiver<ReaderMessage>,
     timeout: Option<Duration>,
     started: Instant,
     lang: Language,
-) -> Result<Vec<u8>> {
-    let result = match timeout {
-        Some(timeout) => {
-            let remaining = timeout
-                .saturating_sub(started.elapsed())
-                .max(Duration::from_millis(100));
-            receiver.recv_timeout(remaining).map_err(|err| match err {
-                mpsc::RecvTimeoutError::Timeout => {
-                    anyhow!("{}", lang.ai_timeout(timeout.as_secs()))
+) -> Result<CapturedOutput> {
+    let deadline = timeout.and_then(|timeout| started.checked_add(timeout));
+    let mut status = None;
+    let mut stdout = None;
+    let mut stderr = None;
+    let mut disconnected = false;
+
+    loop {
+        if !disconnected {
+            loop {
+                match receiver.try_recv() {
+                    Ok(message) => {
+                        handle_reader_message(
+                            message,
+                            &mut stdout,
+                            &mut stderr,
+                            child,
+                            &mut status,
+                            lang,
+                        )?;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
                 }
-                mpsc::RecvTimeoutError::Disconnected => {
-                    anyhow!("{}", lang.ai_reader_thread_failed())
-                }
-            })?
+            }
         }
-        None => receiver
-            .recv()
-            .map_err(|_| anyhow!("{}", lang.ai_reader_thread_failed()))?,
+
+        if status.is_none() {
+            match child.try_wait() {
+                Ok(Some(exit)) => status = Some(exit),
+                Ok(None) => {}
+                Err(err) => {
+                    terminate(child);
+                    return Err(err).context(lang.ai_wait_failed());
+                }
+            }
+        }
+
+        if status.is_some() && stdout.is_some() && stderr.is_some() {
+            break;
+        }
+        if disconnected && (stdout.is_none() || stderr.is_none()) {
+            if status.is_none() {
+                terminate(child);
+            }
+            bail!("{}", lang.ai_reader_thread_failed());
+        }
+
+        let now = Instant::now();
+        let wait = match deadline {
+            Some(deadline) if now >= deadline => {
+                if status.is_none() {
+                    terminate(child);
+                }
+                let seconds = timeout.unwrap_or_default().as_secs();
+                bail!("{}", lang.ai_timeout(seconds));
+            }
+            Some(deadline) => (deadline - now).min(WAIT_POLL_INTERVAL),
+            None => WAIT_POLL_INTERVAL,
+        };
+
+        if disconnected {
+            std::thread::sleep(wait);
+            continue;
+        }
+        match receiver.recv_timeout(wait) {
+            Ok(message) => {
+                handle_reader_message(message, &mut stdout, &mut stderr, child, &mut status, lang)?
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => disconnected = true,
+        }
+    }
+
+    let (Some(status), Some(stdout), Some(stderr)) = (status, stdout, stderr) else {
+        unreachable!("循环退出前已确认退出状态与两路输出齐全");
     };
-    result.context(lang.ai_output_read_failed())
+    Ok(CapturedOutput {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn handle_reader_message(
+    message: ReaderMessage,
+    stdout: &mut Option<Vec<u8>>,
+    stderr: &mut Option<Vec<u8>>,
+    child: &mut Child,
+    status: &mut Option<ExitStatus>,
+    lang: Language,
+) -> Result<()> {
+    match message.result {
+        Ok(StreamOutcome::Complete(bytes)) => {
+            match message.kind {
+                StreamKind::Stdout => *stdout = Some(bytes),
+                StreamKind::Stderr => *stderr = Some(bytes),
+            }
+            Ok(())
+        }
+        Ok(StreamOutcome::TooLarge) => {
+            if status.is_none() {
+                terminate(child);
+            }
+            bail!("{}", lang.ai_output_too_large(MAX_AI_OUTPUT_MIB));
+        }
+        Err(err) => {
+            if status.is_none() {
+                terminate(child);
+            }
+            Err(err).context(lang.ai_output_read_failed())
+        }
+    }
 }
 
 fn truncate_stderr(text: &str) -> String {
@@ -498,11 +625,28 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn reader_times_out_without_blocking_forever() {
+    fn collect_output_times_out_and_terminates_child() {
+        use crate::utils::process::isolate_process_group;
+
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 60"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        isolate_process_group(&mut command);
+        let mut child = command.spawn().expect("启动 sh");
+        let stdout = child.stdout.take().expect("stdout 管道");
+        let stderr = child.stderr.take().expect("stderr 管道");
         let (sender, receiver) = mpsc::channel();
+        spawn_reader(stdout, StreamKind::Stdout, sender.clone());
+        spawn_reader(stderr, StreamKind::Stderr, sender.clone());
+        drop(sender);
+
         let started = Instant::now();
-        let err = receive_reader(
+        let err = collect_output(
+            &mut child,
             receiver,
             Some(Duration::from_millis(50)),
             started,
@@ -510,7 +654,7 @@ mod tests {
         )
         .expect_err("应超时");
         assert!(format!("{err:#}").contains("未返回"), "{err:#}");
-        assert!(started.elapsed() < Duration::from_secs(2));
-        drop(sender);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(child.try_wait().expect("try_wait").is_some());
     }
 }

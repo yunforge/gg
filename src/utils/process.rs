@@ -35,7 +35,7 @@ pub fn wait_with_timeout(child: &mut Child, timeout: Duration) -> io::Result<Opt
 ///
 /// Unix 上依赖子进程以独立进程组启动（见 [`isolate_process_group`]）；
 /// 若未隔离，只能杀掉直接子进程，孙进程仍会残留。
-fn terminate(child: &mut Child) {
+pub fn terminate(child: &mut Child) {
     #[cfg(target_os = "windows")]
     {
         let pid = child.id().to_string();

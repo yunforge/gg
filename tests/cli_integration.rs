@@ -786,6 +786,56 @@ fn hanging_claude_is_terminated_by_timeout() {
     assert!(!notes_dir.join("foo.md").exists(), "生成失败时不应写入笔记");
 }
 
+#[cfg(unix)]
+#[test]
+fn oversized_ai_stdout_is_reported_and_terminates_writer() {
+    let (temp, notes_dir, mut cmd) = setup();
+    write_config(
+        &temp,
+        "language = \"zh\"\nask_before_ai = false\nauto_save_ai = true\nai_timeout_seconds = 5\n",
+    );
+    let tool = write_fake_tool(
+        temp.path(),
+        "oversized-ai",
+        "#!/bin/sh\nhead -c 16777217 /dev/zero\nsleep 30\n",
+        "@echo off\r\nexit /b 0\r\n",
+    );
+    cmd.env("GG_CLAUDE_BIN", &tool).arg("foo");
+    let started = std::time::Instant::now();
+    cmd.assert()
+        .failure()
+        .stderr(predicate::str::contains("AI 输出过大"))
+        .stderr(predicate::str::contains("AI 调用失败").not());
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(4),
+        "超限后应立即终止仍在写的进程，不应等到超时: {elapsed:?}"
+    );
+    assert!(!notes_dir.join("foo.md").exists(), "超限时不应写入笔记");
+}
+
+#[cfg(unix)]
+#[test]
+fn oversized_ai_stderr_is_reported_as_too_large() {
+    let (temp, notes_dir, mut cmd) = setup();
+    write_config(
+        &temp,
+        "language = \"zh\"\nask_before_ai = false\nauto_save_ai = true\n",
+    );
+    let tool = write_fake_tool(
+        temp.path(),
+        "oversized-stderr-ai",
+        "#!/bin/sh\nhead -c 16777217 /dev/zero >&2\nexit 1\n",
+        "@echo off\r\nexit /b 1\r\n",
+    );
+    cmd.env("GG_CLAUDE_BIN", &tool).arg("foo");
+    cmd.assert()
+        .failure()
+        .stderr(predicate::str::contains("AI 输出过大"))
+        .stderr(predicate::str::contains("AI 调用失败").not());
+    assert!(!notes_dir.join("foo.md").exists(), "超限时不应写入笔记");
+}
+
 // ---------------------------------------------------------------- 配置
 
 #[test]
