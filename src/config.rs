@@ -7,6 +7,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
+use toml_edit::DocumentMut;
 
 /// AI 提供方；非法取值在反序列化阶段报错。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -99,8 +100,22 @@ impl AppConfig {
             fs::create_dir_all(parent)
                 .with_context(|| lang.config_dir_create_failed(&parent.display().to_string()))?;
         }
-        let raw = toml::to_string_pretty(self).context(lang.config_serialize_failed())?;
         let target = path.display().to_string();
+        let existing = match fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(err) => return Err(err).with_context(|| lang.config_read_failed(&target)),
+        };
+        let current: Self = if existing.trim().is_empty() {
+            Self::default()
+        } else {
+            toml::from_str(&existing).with_context(|| lang.config_parse_failed(&target))?
+        };
+        let mut doc: DocumentMut = existing
+            .parse()
+            .with_context(|| lang.config_parse_failed(&target))?;
+        apply_diff(&mut doc, &current, self).context(lang.config_serialize_failed())?;
+        let raw = doc.to_string();
         atomic::replace_file(&path, &raw, ".config-", &|| {
             lang.config_write_failed(&target)
         })
@@ -148,6 +163,69 @@ impl AppConfig {
 
     pub fn ai_timeout(&self) -> Option<Duration> {
         (self.ai_timeout_seconds != 0).then(|| Duration::from_secs(self.ai_timeout_seconds))
+    }
+}
+
+/// 只把与现有配置不同的字段写回 TOML 文档，其余内容（注释、顺序、字面量风格）保持原样。
+fn apply_diff(doc: &mut DocumentMut, current: &AppConfig, config: &AppConfig) -> Result<()> {
+    if current.ask_before_ai != config.ask_before_ai {
+        set_value(doc, "ask_before_ai", config.ask_before_ai);
+    }
+    if current.auto_save_ai != config.auto_save_ai {
+        set_value(doc, "auto_save_ai", config.auto_save_ai);
+    }
+    if current.ask_before_save != config.ask_before_save {
+        set_value(doc, "ask_before_save", config.ask_before_save);
+    }
+    if current.ai_note_language != config.ai_note_language {
+        set_value(doc, "ai_note_language", config.ai_note_language.as_str());
+    }
+    if current.ai_provider != config.ai_provider {
+        set_value(doc, "ai_provider", config.ai_provider.code());
+    }
+    if current.ai_command != config.ai_command {
+        match config.ai_command.as_deref() {
+            Some(command) => set_value(doc, "ai_command", command),
+            None => {
+                doc.remove("ai_command");
+            }
+        }
+    }
+    if current.ai_timeout_seconds != config.ai_timeout_seconds {
+        let timeout = i64::try_from(config.ai_timeout_seconds)
+            .context("ai_timeout_seconds exceeds TOML integer range")?;
+        set_value(doc, "ai_timeout_seconds", timeout);
+    }
+    if current.editor != config.editor {
+        match config.editor.as_deref() {
+            Some(editor) => set_value(doc, "editor", editor),
+            None => {
+                doc.remove("editor");
+            }
+        }
+    }
+    if current.language != config.language {
+        match config.language {
+            Some(lang) => set_value(doc, "language", lang.code()),
+            None => {
+                doc.remove("language");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 更新单个键的值；键已存在时保留其装饰（行尾注释、缩进与换行）。
+fn set_value(doc: &mut DocumentMut, key: &str, new: impl Into<toml_edit::Value>) {
+    let new = new.into();
+    if let Some(item) = doc.get_mut(key) {
+        let decor = item.as_value().map(|value| value.decor().clone());
+        *item = toml_edit::Item::Value(new);
+        if let (Some(decor), Some(value)) = (decor, item.as_value_mut()) {
+            *value.decor_mut() = decor;
+        }
+    } else {
+        doc[key] = toml_edit::Item::Value(new);
     }
 }
 
@@ -344,6 +422,46 @@ mod tests {
             None
         );
         assert_eq!(language_from_args(["--lang=jp".to_string()]), None);
+    }
+
+    #[test]
+    fn apply_diff_preserves_comments_order_and_untouched_keys() {
+        let existing = "# 顶部注释\nlanguage = 'zh' # 语言\nauto_save_ai = false\n";
+        let current: AppConfig = toml::from_str(existing).expect("现有配置合法");
+        let mut doc: DocumentMut = existing.parse().expect("解析文档");
+        let updated = AppConfig {
+            language: Some(Language::En),
+            editor: Some("vim".into()),
+            ..current.clone()
+        };
+        apply_diff(&mut doc, &current, &updated).expect("应用差异");
+        let raw = doc.to_string();
+        assert_eq!(
+            raw,
+            "# 顶部注释\nlanguage = \"en\" # 语言\nauto_save_ai = false\neditor = \"vim\"\n"
+        );
+        assert_eq!(
+            toml::from_str::<AppConfig>(&raw).expect("结果合法"),
+            updated
+        );
+    }
+
+    #[test]
+    fn apply_diff_removes_cleared_editor() {
+        let existing = "# 注释\nlanguage = \"en\"\neditor = \"hx\"\n";
+        let current: AppConfig = toml::from_str(existing).expect("现有配置合法");
+        let mut doc: DocumentMut = existing.parse().expect("解析文档");
+        let updated = AppConfig {
+            editor: None,
+            ..current.clone()
+        };
+        apply_diff(&mut doc, &current, &updated).expect("应用差异");
+        let raw = doc.to_string();
+        assert_eq!(raw, "# 注释\nlanguage = \"en\"\n");
+        assert_eq!(
+            toml::from_str::<AppConfig>(&raw).expect("结果合法"),
+            updated
+        );
     }
 
     #[test]

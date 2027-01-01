@@ -974,6 +974,30 @@ fn set_editor_accepts_a_blank_value_as_clearing() {
 }
 
 #[test]
+fn config_writes_preserve_comments_and_field_order() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_dir = temp.path().join("appdata").join("gg");
+    fs::create_dir_all(&config_dir).expect("创建配置目录");
+    let config_path = config_dir.join("config.toml");
+    fs::write(
+        &config_path,
+        "# 手写注释\nlanguage = 'zh' # 语言\nauto_save_ai = false\n",
+    )
+    .expect("写入配置");
+
+    let mut cmd = command_for(&temp);
+    cmd.args(["--lang", "en", "--set-editor", "__gg_no_such_editor__"]);
+    cmd.assert().success();
+
+    let raw = fs::read_to_string(&config_path).expect("配置文件应存在");
+    assert_eq!(
+        raw,
+        "# 手写注释\nlanguage = \"en\" # 语言\nauto_save_ai = false\neditor = \"__gg_no_such_editor__\"\n"
+    );
+    assert!(!raw.contains("ask_before_ai"), "不应重写默认字段:\n{raw}");
+}
+
+#[test]
 fn lang_and_set_editor_agree_on_the_language() {
     let temp = TempDir::new().expect("tempdir");
     let mut cmd = command_for(&temp);
