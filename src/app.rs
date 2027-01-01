@@ -78,10 +78,11 @@ pub fn run(cli: Cli, lang: Language) -> Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    let prompter = ConsolePrompter::new(config.language());
     if config.is_first_run() {
-        if prompter.is_interactive() {
-            let chosen = ask_language(&prompter)?;
+        // 语言选择之前尚无最终语言，引导提示器只用于读取选择。
+        let bootstrap = ConsolePrompter::new(Language::default());
+        if bootstrap.is_interactive() {
+            let chosen = ask_language(&bootstrap)?;
             config.language = Some(chosen);
             config.save(chosen)?;
             eprintln_safe!("{}", chosen.saved_language_config());
@@ -90,6 +91,8 @@ pub fn run(cli: Cli, lang: Language) -> Result<ExitCode> {
         }
     }
     let lang = config.language();
+    // 必须在首次运行确定语言后构造，后续确认提示才能使用最终语言。
+    let prompter = ConsolePrompter::new(lang);
 
     match parts.action {
         Action::List => {
