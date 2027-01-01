@@ -60,6 +60,7 @@ pub struct AppConfig {
     pub ai_command: Option<String>,
     pub ai_timeout_seconds: u64,
     pub editor: Option<String>,
+    pub notes_dir: Option<String>,
     pub language: Option<Language>,
 }
 
@@ -74,6 +75,7 @@ impl Default for AppConfig {
             ai_command: None,
             ai_timeout_seconds: 180,
             editor: None,
+            notes_dir: None,
             language: None,
         }
     }
@@ -204,6 +206,14 @@ fn apply_diff(doc: &mut DocumentMut, current: &AppConfig, config: &AppConfig) ->
             }
         }
     }
+    if current.notes_dir != config.notes_dir {
+        match config.notes_dir.as_deref() {
+            Some(dir) => set_value(doc, "notes_dir", dir),
+            None => {
+                doc.remove("notes_dir");
+            }
+        }
+    }
     if current.language != config.language {
         match config.language {
             Some(lang) => set_value(doc, "language", lang.code()),
@@ -294,7 +304,11 @@ fn non_blank(value: &std::ffi::OsStr) -> bool {
     !value.is_empty() && value.to_str().is_none_or(|text| !text.trim().is_empty())
 }
 
-pub fn resolve_notes_dir(cli_override: Option<PathBuf>, lang: Language) -> Result<PathBuf> {
+pub fn resolve_notes_dir(
+    cli_override: Option<PathBuf>,
+    configured: Option<&str>,
+    lang: Language,
+) -> Result<PathBuf> {
     if let Some(path) = cli_override {
         if !non_blank(path.as_os_str()) {
             return Err(error::usage(lang.notes_dir_empty()));
@@ -304,10 +318,15 @@ pub fn resolve_notes_dir(cli_override: Option<PathBuf>, lang: Language) -> Resul
     if let Some(path) = env::var_os("GG_NOTES_DIR").filter(|value| non_blank(value)) {
         return Ok(PathBuf::from(path));
     }
-    Ok(system_config_dir()
-        .context(lang.config_dir_unknown())?
-        .join("gg")
-        .join("notes"))
+    if let Some(raw) = configured.map(str::trim).filter(|value| !value.is_empty()) {
+        let path = PathBuf::from(raw);
+        if path.is_absolute() {
+            return Ok(path);
+        }
+        // 配置里的相对路径相对配置文件所在目录，便于整个目录随配置目录一起迁移。
+        return Ok(app_dir(lang)?.join(path));
+    }
+    default_notes_dir(lang)
 }
 
 /// 系统配置根目录：`GG_CONFIG_DIR` > `dirs::config_dir()` > 环境变量兜底。
@@ -315,9 +334,7 @@ fn system_config_dir() -> Option<PathBuf> {
     let absolute = |value: Option<std::ffi::OsString>| {
         value.map(PathBuf::from).filter(|path| path.is_absolute())
     };
-    env::var_os("GG_CONFIG_DIR")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    absolute(env::var_os("GG_CONFIG_DIR").filter(|value| !value.is_empty()))
         .or_else(dirs::config_dir)
         .or_else(|| {
             if cfg!(windows) {
@@ -468,8 +485,54 @@ mod tests {
     fn config_accepts_language_aliases_and_rejects_empty_notes_dir() {
         let cfg: AppConfig = toml::from_str("language = \"zh-cn\"\n").expect("别名应合法");
         assert_eq!(cfg.language(), Language::Zh);
-        let err = resolve_notes_dir(Some(PathBuf::from("   ")), Language::Zh).expect_err("空目录");
+        let err =
+            resolve_notes_dir(Some(PathBuf::from("   ")), None, Language::Zh).expect_err("空目录");
         assert!(format!("{err:#}").contains("笔记目录不能为空"));
-        assert!(resolve_notes_dir(Some(PathBuf::from("/tmp/notes")), Language::Zh).is_ok());
+        let temp = tempfile::tempdir().expect("临时目录");
+        assert!(resolve_notes_dir(Some(temp.path().join("notes")), None, Language::Zh).is_ok());
+    }
+
+    #[test]
+    fn configured_notes_dir_is_used_and_overridden_by_cli() {
+        let temp = tempfile::tempdir().expect("临时目录");
+        let configured = temp.path().join("gg-configured-notes");
+        let cli_override = temp.path().join("gg-cli-notes");
+        assert_eq!(
+            resolve_notes_dir(None, configured.to_str(), Language::Zh).expect("配置目录"),
+            configured
+        );
+        assert_eq!(
+            resolve_notes_dir(
+                Some(cli_override.clone()),
+                configured.to_str(),
+                Language::Zh
+            )
+            .expect("命令行覆盖"),
+            cli_override
+        );
+        assert_eq!(
+            resolve_notes_dir(None, Some("   "), Language::Zh).expect("空白回退默认"),
+            default_notes_dir(Language::Zh).expect("默认目录")
+        );
+    }
+
+    #[test]
+    fn apply_diff_writes_and_removes_configured_notes_dir() {
+        let mut doc: DocumentMut = "language = \"zh\"\n".parse().expect("解析文档");
+        let current: AppConfig = toml::from_str("language = \"zh\"\n").expect("现有配置合法");
+        let with_dir = AppConfig {
+            notes_dir: Some("notes".into()),
+            ..current.clone()
+        };
+        apply_diff(&mut doc, &current, &with_dir).expect("写入 notes_dir");
+        let raw = doc.to_string();
+        assert_eq!(raw, "language = \"zh\"\nnotes_dir = \"notes\"\n");
+        assert_eq!(
+            toml::from_str::<AppConfig>(&raw).expect("结果合法"),
+            with_dir
+        );
+
+        apply_diff(&mut doc, &with_dir, &current).expect("移除 notes_dir");
+        assert_eq!(doc.to_string(), "language = \"zh\"\n");
     }
 }

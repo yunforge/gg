@@ -47,7 +47,8 @@ pub fn run(cli: Cli, lang: Language) -> Result<ExitCode> {
     };
     let effective_lang = requested_lang.unwrap_or(config.language());
     validate_output_flags(&parts, effective_lang)?;
-    let notes_dir = config::resolve_notes_dir(parts.notes_dir, effective_lang)?;
+    let notes_dir =
+        config::resolve_notes_dir(parts.notes_dir, config.notes_dir.as_deref(), effective_lang)?;
     validate_action(&parts.action, effective_lang)?;
     let config_only = matches!(parts.action, Action::None)
         && (parts.set_editor.is_some() || parts.lang.is_some());

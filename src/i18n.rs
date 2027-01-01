@@ -165,7 +165,7 @@ impl Language {
         cli_heading_commands() => ("命令", "Commands");
         cli_heading_arguments() => ("参数", "Arguments");
         cli_heading_options() => ("选项", "Options");
-        cli_arg_notes_dir() => ("指定笔记目录（优先级高于 GG_NOTES_DIR）", "Override the notes directory (takes precedence over GG_NOTES_DIR)");
+        cli_arg_notes_dir() => ("指定笔记目录（优先级高于 GG_NOTES_DIR 与配置文件）", "Override the notes directory (takes precedence over GG_NOTES_DIR and the config file)");
         cli_arg_browser() => ("在浏览器中打开 Markdown 而非终端", "Open the Markdown in a browser instead of the terminal");
         cli_arg_edit() => ("在默认编辑器中打开该笔记进行编辑", "Open the note in your editor");
         cli_arg_set_editor() => ("设置默认编辑器并保存到配置", "Set the default editor and save it to the config");

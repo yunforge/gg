@@ -1127,6 +1127,50 @@ fn notes_dir_precedence_prefers_cli_flag_over_env() {
 }
 
 #[test]
+fn notes_dir_from_config_is_used_and_relative_to_config_dir() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_notes = temp.path().join("appdata").join("gg").join("custom-notes");
+    write_note(&config_notes, "fromconfig", "# fromconfig\n");
+    write_config(&temp, "language = \"zh\"\nnotes_dir = \"custom-notes\"\n");
+    let mut cmd = command_for(&temp);
+    cmd.current_dir(temp.path()).arg("list");
+    cmd.assert().success().stdout("fromconfig\n");
+}
+
+#[test]
+fn notes_dir_precedence_prefers_env_and_cli_over_config() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_dir = temp.path().join("config-notes");
+    let env_dir = temp.path().join("env-notes");
+    let cli_dir = temp.path().join("cli-notes");
+    write_note(&config_dir, "fromconfig", "# fromconfig\n");
+    write_note(&env_dir, "fromenv", "# fromenv\n");
+    write_note(&cli_dir, "fromcli", "# fromcli\n");
+    write_config(
+        &temp,
+        &format!(
+            "language = \"zh\"\nnotes_dir = '{}'\n",
+            config_dir.display()
+        ),
+    );
+
+    let mut cmd = command_for(&temp);
+    cmd.env("GG_NOTES_DIR", &env_dir).arg("list");
+    cmd.assert().success().stdout("fromenv\n");
+
+    let mut cmd = command_for(&temp);
+    cmd.env("GG_NOTES_DIR", &env_dir)
+        .arg("--notes-dir")
+        .arg(&cli_dir)
+        .arg("list");
+    cmd.assert().success().stdout("fromcli\n");
+
+    let mut cmd = command_for(&temp);
+    cmd.arg("list");
+    cmd.assert().success().stdout("fromconfig\n");
+}
+
+#[test]
 fn path_traversal_is_rejected() {
     let (_temp, _notes_dir, mut cmd) = setup();
     cmd.arg("../etc/passwd");

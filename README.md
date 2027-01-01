@@ -108,7 +108,9 @@ gg show rm               # 显式查询（用于被同名子命令占用的命�
 
 ## 笔记目录
 
-优先级：`--notes-dir` > `GG_NOTES_DIR` > 系统配置目录下 `gg/notes`。
+优先级：`--notes-dir` > `GG_NOTES_DIR` > 配置文件 `notes_dir` > 系统配置目录下 `gg/notes`。
+
+配置里的 `notes_dir` 可以是绝对路径，也可以是相对路径；相对路径按配置文件所在目录解析，整个配置目录可直接搬迁。
 
 | 平台 | 默认位置 |
 |---|---|
@@ -124,6 +126,7 @@ gg show rm               # 显式查询（用于被同名子命令占用的命�
 ```toml
 language = "zh"           # 显示语言（也接受 zh-cn、en-us 等别名）
 editor = "hx"             # 默认编辑器，支持带参数，如 "code -w"
+# notes_dir = "notes"     # 笔记目录；相对路径按配置文件所在目录解析
 
 ask_before_ai = true      # 调用 AI 前询问
 auto_save_ai = true       # AI 生成后落盘
