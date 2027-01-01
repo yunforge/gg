@@ -19,21 +19,8 @@ use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const SUGGESTION_LIMIT: usize = 5;
 /// 「没有产生任何结果」的退出码：查询或搜索未命中，或因缺少确认、AI 不可用而未执行。
 pub const EXIT_NO_RESULT: u8 = 3;
-
-/// 未命中提示与相近建议：两条消息拼在同一行，只有建议列表换行。
-fn miss_message(command: &str, suggestions: &[String], lang: Language) -> String {
-    if suggestions.is_empty() {
-        return lang.note_not_found_alone(command);
-    }
-    format!(
-        "{}{}",
-        lang.note_not_found(command),
-        lang.did_you_mean(&suggestions.join(", "))
-    )
-}
 
 pub fn run(cli: Cli, lang: Language) -> Result<ExitCode> {
     let parts = cli.into_parts();
@@ -393,9 +380,7 @@ impl QueryService<'_> {
             self.renderer.render(&markdown, options.target, command)?;
             return Ok(0);
         }
-        let found = notes::scan_commands(self.notes_dir, lang)?;
-        let suggestions = notes::suggest_commands(command, &found.items, SUGGESTION_LIMIT);
-        eprintln_safe!("{}", miss_message(command, &suggestions, lang));
+        eprintln_safe!("{}", lang.note_not_found_alone(command));
         self.ai_fallback(command, options)
     }
 

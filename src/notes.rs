@@ -425,48 +425,6 @@ pub fn search_notes_by_content(
     Ok(Found { items, skipped })
 }
 
-/// 低于该相似度的候选不进入「推荐」，避免把完全无关的命令列出来。
-const MIN_SUGGESTION_SCORE: f64 = 0.3;
-
-pub fn suggest_commands(query: &str, commands: &[String], limit: usize) -> Vec<String> {
-    let query = query.to_lowercase();
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let mut scored: Vec<(f64, &String)> = commands
-        .iter()
-        .map(|command| {
-            let candidate = command.to_lowercase();
-            let mut score = if candidate.contains(&query) {
-                2.0
-            } else {
-                normalized_similarity(&candidate, &query)
-            };
-            if query.starts_with(&candidate) || candidate.starts_with(&query) {
-                score += 1.0;
-            }
-            (score, command)
-        })
-        .collect();
-    scored.sort_by(|(score_a, name_a), (score_b, name_b)| {
-        score_b.total_cmp(score_a).then_with(|| name_a.cmp(name_b))
-    });
-    scored
-        .into_iter()
-        .filter(|(score, _)| *score >= MIN_SUGGESTION_SCORE)
-        .take(limit)
-        .map(|(_, command)| command.clone())
-        .collect()
-}
-
-fn normalized_similarity(candidate: &str, query: &str) -> f64 {
-    let max_len = candidate.chars().count().max(query.chars().count()) as f64;
-    if max_len == 0.0 {
-        return 0.0;
-    }
-    let distance = strsim::levenshtein(candidate, query) as f64;
-    (1.0 - (distance / max_len)).max(0.0)
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,13 +513,6 @@ mod tests {
             .map(ContentMatch::render)
             .collect();
         assert_eq!(hits, vec!["grep:3: 递归搜索目录"]);
-        let commands = ["ls", "grep", "lsof", "less"].map(str::to_string);
-        assert_eq!(
-            suggest_commands("lss", &commands, 3),
-            vec!["ls", "less", "lsof"]
-        );
-        assert!(suggest_commands("", &commands, 3).is_empty());
-        assert!(suggest_commands("zzzzzz", &commands, 3).is_empty());
     }
 
     #[test]

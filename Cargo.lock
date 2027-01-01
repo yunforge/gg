@@ -248,7 +248,6 @@ dependencies = [
  "pulldown-cmark",
  "rustix",
  "serde",
- "strsim",
  "tempfile",
  "terminal_size",
  "toml",

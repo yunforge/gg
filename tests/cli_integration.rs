@@ -524,7 +524,7 @@ fn rm_reports_missing_note_with_exit_code_3() {
     cmd.assert()
         .failure()
         .code(3)
-        .stderr(predicate::str::contains("未找到命令 `nope`"));
+        .stderr(predicate::str::contains("未找到命令 nope。"));
 }
 
 #[test]
@@ -736,8 +736,7 @@ fn missing_note_without_claude_returns_suggestions() {
     cmd.assert()
         .failure()
         .code(3)
-        .stderr(predicate::str::contains("未找到命令 `lz`，推荐:\nls"))
-        .stderr(predicate::str::contains("ls"))
+        .stderr(predicate::str::contains("未找到命令 lz。"))
         .stderr(predicate::str::contains("已跳过 AI 回退"));
 }
 
@@ -1298,7 +1297,7 @@ fn rm_deduplicates_targets_and_reports_partial_missing() {
     assert!(output.status.success(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.matches("已删除笔记").count(), 1, "{stderr}");
-    assert!(stderr.contains("未找到命令 `missing`"), "{stderr}");
+    assert!(stderr.contains("未找到命令 missing。"), "{stderr}");
     assert!(!notes_dir.join("ls.md").exists());
 }
 

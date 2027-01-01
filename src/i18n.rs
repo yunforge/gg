@@ -71,9 +71,7 @@ impl Language {
         first_run_default_note() => ("(已默认设置语言为中文，如需更改请使用 --lang 选项)", "(Defaulted to Chinese; run `gg --lang en` to change)");
         invalid_input() => ("无效输入，请重新输入。", "Invalid input, please try again.");
         yes_no_retry() => ("请输入 y 或 n。", "Please answer y or n.");
-        note_not_found(command: &str) => ("未找到命令 `{command}`，", "No notes for `{command}`, ");
-        did_you_mean(list: &str) => ("推荐:\n{list}", "recommend:\n{list}");
-        note_not_found_alone(command: &str) => ("未找到命令 `{command}`。", "No notes for `{command}`.");
+        note_not_found_alone(command: &str) => ("未找到命令 {command}。", "No notes for {command}.");
         note_saved(path: &str) => ("已保存笔记: {path}", "Notes saved: {path}");
         note_ready_hint(command: &str) => ("用 `gg {command}` 查看", "View it with `gg {command}`");
         notes_skipped(count: &str) => ("有 {count} 个条目无法读取，已跳过（用 GG_DEBUG=1 查看详情）。", "{count} entries could not be read and were skipped (set GG_DEBUG=1 for details).");
@@ -89,7 +87,7 @@ impl Language {
         ai_progress(command: &str) => ("正在生成 `{command}` 的笔记", "Generating notes for `{command}`");
         ai_timeout(seconds: u64) => ("AI 在 {seconds} 秒内未返回，已终止进程（可调整 ai_timeout_seconds，设为 0 表示不限制）。", "AI did not return within {seconds}s and was terminated (tune ai_timeout_seconds; 0 disables the limit).");
         ai_command_unusable(tool: &str, reason: &str) => ("AI 命令行工具 `{tool}` 不可用：{reason}（已跳过 AI 回退，可用 ai_provider 或 ai_command 配置）", "AI command `{tool}` is unusable: {reason} (skipped AI fallback; configure ai_provider or ai_command)");
-        ask_generate_note() => ("可尝试生成该笔记。是否继续查询？", "Generate this note?");
+        ask_generate_note() => ("使用 AI 生成命令，是否同意？", "Generate the note with AI?");
         ai_cancelled() => ("已取消 AI 查询。", "AI query cancelled.");
         ask_save_note() => ("是否保存这份 AI 生成笔记到本地？", "Save the AI-generated note locally?");
         ai_failed(detail: &str) => ("AI 调用失败: {detail}", "AI invocation failed: {detail}");
