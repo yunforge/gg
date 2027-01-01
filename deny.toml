@@ -1,0 +1,43 @@
+# cargo-deny：许可证、安全公告（RustSec）、重复依赖与来源检查。
+# CI 中的 cargo-audit 职责由这里的 [advisories] 覆盖，不重复引入第二个工具。
+# CI 通过 EmbarkStudios/cargo-deny-action 运行，本地版本可能与 CI 不一致，
+# 因此版本相关字段（如 targets）保持宽松。
+
+[graph]
+# 只检查本 crate 的依赖树；跨平台依赖按所有目标平台解析，避免 Linux 上
+# 误报 Windows-only crate（与 ci.yml cross-check 的思路一致）。
+all-features = true
+
+[licenses]
+version = 2
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+  "CDLA-Permissive-2.0",
+  # dirs → option-ext 使用 MPL-2.0（弱 Copyleft，文件级，可安全链接）。
+  "MPL-2.0",
+]
+# 依赖树的许可证变动由 CI 拦截，不在本地维护例外清单。
+
+[advisories]
+version = 2
+# 漏洞不设豁免；若确需临时豁免，用 reason 说明并定期清理。
+yanked = "deny"
+
+[[advisories.ignore]]
+# humantime 被标记 unmaintained（因上游 chrono，非本仓库漏洞，无安全升级路径）。
+# 仅用于解析人类可读时长字符串（如 "30s"），替换 jiff 成本不成比例。
+# TODO: 关注 RUSTSEC-2026-0542，若出现实际漏洞或替代成熟后再迁移。
+id = "RUSTSEC-2026-0542"
+reason = "unmaintained 误伤：humantime 本身仍可用，等待有安全替代方案"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

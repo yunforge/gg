@@ -1,0 +1,23 @@
+# 依赖更新：cargo 与 GitHub Actions 均自动提 PR，人工审核后合并。
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+    # Cargo.lock 已提交，这里会同时更新 Cargo.toml 与 Cargo.lock。
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"

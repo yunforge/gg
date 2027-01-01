@@ -21,6 +21,17 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
+  deny:
+    # 许可证、RustSec 安全公告、来源与重复依赖检查（覆盖 cargo-audit 的职责）。
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+          arguments: --all-features
+
   cross-check:
     # 单独一个 job：这里的失败明确指向「某个平台分支编译不过」，
     # 不会被 fmt/clippy 的失败混淆。项目里有大量平台门控代码
