@@ -1173,6 +1173,37 @@ fn uppercase_md_extension_is_queryable_and_removable() {
 }
 
 #[test]
+fn rm_removes_all_extension_case_variants() {
+    let (temp, notes_dir, mut cmd) = setup();
+    fs::write(notes_dir.join("foo.md"), "# lower\n").expect("写小写扩展名");
+    fs::write(notes_dir.join("foo.MD"), "# upper\n").expect("写大写扩展名");
+    let distinct = fs::read_dir(&notes_dir)
+        .expect("读取目录")
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("foo.md")
+        })
+        .count();
+    if distinct < 2 {
+        // 大小写不敏感文件系统无法同时保存两个变体。
+        return;
+    }
+    let output = cmd.args(["-y", "rm", "foo"]).output().expect("运行 gg");
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches("已删除笔记").count(), 2, "{stderr}");
+    assert!(!notes_dir.join("foo.md").exists());
+    assert!(!notes_dir.join("foo.MD").exists());
+
+    let mut list = command_for(&temp);
+    list.arg("--notes-dir").arg(&notes_dir).arg("list");
+    list.assert().success().stdout("");
+}
+
+#[test]
 fn list_skips_invalid_note_names_and_reports_them() {
     let (_temp, notes_dir, mut cmd) = setup();
     write_note(&notes_dir, "ok", "# ok\n");

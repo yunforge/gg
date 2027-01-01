@@ -62,40 +62,51 @@ pub fn validate_command_name(command: &str, lang: Language) -> Result<()> {
     }
 }
 
-/// 解析已有笔记的实际路径：优先小写 `.md`，其次接受 `.MD` 等大小写变体。
-/// 这样在大小写敏感文件系统上，`gg list` 列出的条目都能被查询与删除。
+/// 解析命令名对应的全部已有笔记路径：小写 `.md` 优先，其余大小写变体按路径排序。
+/// 这样 `scan_commands` 去重展示的命令名，在删除时可以清理它的全部笔记文件。
+pub fn resolve_note_paths(notes_dir: &Path, command: &str) -> Vec<PathBuf> {
+    let mut lowercase = None;
+    let mut variants = Vec::new();
+    if let Ok(entries) = fs::read_dir(notes_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            if stem != command {
+                continue;
+            }
+            let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+                continue;
+            };
+            if !ext.eq_ignore_ascii_case("md") {
+                continue;
+            }
+            if ext == "md" {
+                lowercase = Some(path);
+            } else {
+                variants.push(path);
+            }
+        }
+    }
+    if lowercase.is_none() && variants.is_empty() {
+        // 目录无法读取时仍尽量直接命中规范文件名。
+        let exact = note_path(notes_dir, command);
+        if exact.is_file() {
+            variants.push(exact);
+        }
+    }
+    variants.sort();
+    lowercase.into_iter().chain(variants).collect()
+}
+
+/// 解析已有笔记的首选实际路径：优先小写 `.md`，其次接受 `.MD` 等大小写变体。
+/// 这样在大小写敏感文件系统上，`gg list` 列出的条目都能被查询与编辑。
 pub fn resolve_note_path(notes_dir: &Path, command: &str) -> Option<PathBuf> {
-    let exact = note_path(notes_dir, command);
-    if exact.is_file() {
-        return Some(exact);
-    }
-    let entries = fs::read_dir(notes_dir).ok()?;
-    let mut fallback = None;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        if stem != command {
-            continue;
-        }
-        let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
-            continue;
-        };
-        if !ext.eq_ignore_ascii_case("md") {
-            continue;
-        }
-        if ext == "md" {
-            return Some(path);
-        }
-        if fallback.is_none() {
-            fallback = Some(path);
-        }
-    }
-    fallback
+    resolve_note_paths(notes_dir, command).into_iter().next()
 }
 
 /// [`ensure_note_file`] 的结果。
@@ -245,10 +256,13 @@ pub fn remove_note_file(path: &Path, lang: Language) -> Result<bool> {
 
 /// 删除笔记文件；返回 `false` 表示该命令本来就没有笔记。
 pub fn remove_note(notes_dir: &Path, command: &str, lang: Language) -> Result<bool> {
-    let Some(path) = resolve_note_path(notes_dir, command) else {
-        return Ok(false);
-    };
-    remove_note_file(&path, lang)
+    let mut removed = false;
+    for path in resolve_note_paths(notes_dir, command) {
+        if remove_note_file(&path, lang)? {
+            removed = true;
+        }
+    }
+    Ok(removed)
 }
 
 /// 列出笔记命令，同时返回无法读取而被跳过的条目。
@@ -540,6 +554,46 @@ mod tests {
         assert!(found.items.is_empty());
         assert_eq!(found.skipped.len(), 1);
         assert_eq!(found.skipped[0].path, temp.path().join("bad name.md"));
+    }
+
+    #[test]
+    fn removes_all_extension_case_variants_for_same_command() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(temp.path().join("foo.md"), "# lower\n").expect("写小写扩展名");
+        fs::write(temp.path().join("foo.MD"), "# upper\n").expect("写大写扩展名");
+        let distinct = fs::read_dir(temp.path())
+            .expect("读取目录")
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("foo.md")
+            })
+            .count();
+        if distinct < 2 {
+            // 大小写不敏感文件系统无法同时保存两个变体。
+            return;
+        }
+        let found = scan_commands(temp.path(), Language::Zh).expect("扫描");
+        assert_eq!(found.items, vec!["foo".to_string()]);
+        assert_eq!(
+            read_note(temp.path(), "foo", Language::Zh).expect("读取"),
+            Some("# lower\n".to_string())
+        );
+        assert_eq!(
+            resolve_note_paths(temp.path(), "foo"),
+            vec![temp.path().join("foo.md"), temp.path().join("foo.MD")]
+        );
+        assert!(remove_note(temp.path(), "foo", Language::Zh).expect("删除"));
+        assert!(!temp.path().join("foo.md").exists());
+        assert!(!temp.path().join("foo.MD").exists());
+        assert!(
+            scan_commands(temp.path(), Language::Zh)
+                .expect("扫描")
+                .items
+                .is_empty()
+        );
     }
 
     #[test]

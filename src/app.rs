@@ -273,7 +273,7 @@ fn remove_notes(
     if commands.is_empty() {
         return Err(error::usage(lang.remove_needs_a_target()));
     }
-    let mut targets: Vec<(String, PathBuf)> = Vec::new();
+    let mut targets: Vec<(String, Vec<PathBuf>)> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
     for command in commands {
@@ -281,9 +281,11 @@ fn remove_notes(
             continue;
         }
         notes::validate_command_name(command, lang)?;
-        match notes::resolve_note_path(notes_dir, command) {
-            Some(path) => targets.push((command.clone(), path)),
-            None => missing.push(command.clone()),
+        let paths = notes::resolve_note_paths(notes_dir, command);
+        if paths.is_empty() {
+            missing.push(command.clone());
+        } else {
+            targets.push((command.clone(), paths));
         }
     }
     for command in &missing {
@@ -309,11 +311,16 @@ fn remove_notes(
         }
     }
     let mut removed_any = false;
-    for (command, path) in &targets {
-        if notes::remove_note_file(path, lang)? {
-            removed_any = true;
-            eprintln_safe!("{}", lang.note_removed(&path.display().to_string()));
-        } else {
+    for (command, paths) in &targets {
+        let mut removed_command = false;
+        for path in paths {
+            if notes::remove_note_file(path, lang)? {
+                removed_command = true;
+                removed_any = true;
+                eprintln_safe!("{}", lang.note_removed(&path.display().to_string()));
+            }
+        }
+        if !removed_command {
             eprintln_safe!("{}", lang.note_not_found_alone(command));
         }
     }
