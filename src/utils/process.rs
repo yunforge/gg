@@ -202,8 +202,8 @@ mod tests {
         );
         let split = |spec: &str| split_command_line(spec, Language::Zh).expect("切分");
         assert_eq!(
-            split(r"C:\Tools\glow.exe -s dark -w 80"),
-            ["C:\\Tools\\glow.exe", "-s", "dark", "-w", "80"]
+            split(r"C:\Tools\tool.exe --flag value"),
+            ["C:\\Tools\\tool.exe", "--flag", "value"]
                 .map(str::to_string)
                 .to_vec()
         );

@@ -238,24 +238,10 @@ fn print_help(lang: Language) -> Result<()> {
 fn write_commands(commands: &[String], lang: Language) -> Result<()> {
     let stdout = io::stdout();
     if stdout.is_terminal() {
-        let rendered = layout::format_columns(commands, terminal_width());
+        let rendered = layout::format_columns(commands, layout::terminal_width());
         return output::write_text(stdout.lock(), &rendered, lang);
     }
     output::write_lines(stdout.lock(), commands.to_vec(), lang)
-}
-
-/// 终端宽度：`COLUMNS` > 内核报告的真实尺寸 > 80；0 列视为无效。
-fn terminal_width() -> usize {
-    let columns = std::env::var("COLUMNS")
-        .ok()
-        .and_then(|value| value.trim().parse::<usize>().ok());
-    let reported =
-        terminal_size::terminal_size().map(|(terminal_size::Width(width), _)| usize::from(width));
-    let usable = |width: usize| (width > 0).then_some(width);
-    columns
-        .and_then(usable)
-        .or_else(|| reported.and_then(usable))
-        .unwrap_or(80)
 }
 
 /// 扫描时被跳过的条目必须让用户看到，否则会误以为列表是完整的。

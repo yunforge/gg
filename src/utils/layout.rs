@@ -4,6 +4,20 @@ use unicode_width::UnicodeWidthStr;
 
 const COLUMN_GAP: usize = 2;
 
+/// 终端宽度：`COLUMNS` > 内核报告的真实尺寸 > 80；0 列视为无效。
+pub fn terminal_width() -> usize {
+    let columns = std::env::var("COLUMNS")
+        .ok()
+        .and_then(|value| value.trim().parse::<usize>().ok());
+    let reported =
+        terminal_size::terminal_size().map(|(terminal_size::Width(width), _)| usize::from(width));
+    let usable = |width: usize| (width > 0).then_some(width);
+    columns
+        .and_then(usable)
+        .or_else(|| reported.and_then(usable))
+        .unwrap_or(80)
+}
+
 /// 把条目排成多列文本（每行以 `\n` 结尾，无行尾空格）；`items` 应已排序。
 pub fn format_columns(items: &[String], width: usize) -> String {
     if items.is_empty() {

@@ -97,8 +97,6 @@ impl Language {
         ai_failed(detail: &str) => ("AI 调用失败: {detail}", "AI invocation failed: {detail}");
         ai_empty_output() => ("AI 返回了空内容。", "AI returned empty content.");
         ai_output_not_utf8() => ("AI 输出不是合法的 UTF-8。", "AI output is not valid UTF-8.");
-        glow_failed(err: &str) => ("glow 渲染失败（{err}），已回退为原始 Markdown 输出。", "glow rendering failed ({err}); falling back to raw Markdown.");
-        glow_not_found(bin: &str) => ("未找到 glow 可执行文件 `{bin}`，请先安装 glow 或设置 GG_GLOW_BIN", "glow binary `{bin}` not found; install glow or set GG_GLOW_BIN");
         browser_open_failed(path: &str, err: &str) => ("无法用浏览器打开 {path}: {err}", "Failed to open {path} in a browser: {err}");
         opener_target_browser() => ("浏览器", "browser");
         opener_target_editor() => ("编辑器", "editor");
@@ -135,11 +133,6 @@ impl Language {
         temp_file_keep_failed() => ("无法保留临时文件", "Failed to keep the temporary file");
         program_spawn_failed(program: &str) => ("无法启动 `{program}`", "Failed to start `{program}`");
         program_invoke_failed(program: &str) => ("无法调用 `{program}`", "Failed to invoke `{program}`");
-        glow_wait_failed() => ("无法等待 glow 退出", "Failed to wait for glow to exit");
-        glow_stdin_write_failed(err: &str) => ("写入 stdin 失败: {err}", "Failed to write to stdin: {err}");
-        glow_exit_code(status: &str, detail: &str) => ("glow 退出码 {status}（参数: -）{detail}", "glow exited with {status} (stdin mode) {detail}");
-        glow_file_exit_code(status: &str, path: &str) => ("glow 退出码 {status}（文件: {path}）", "glow exited with {status} (file: {path})");
-        glow_modes_failed(stdin_err: &str, file_err: &str) => ("stdin 模式失败：{stdin_err}; 文件模式失败：{file_err}", "stdin mode failed: {stdin_err}; file mode failed: {file_err}");
         ai_disabled_generation() => ("AI 回退已关闭", "AI fallback is disabled");
         prompt_read_failed(path: &str) => ("无法读取提示词文件: {path}", "Failed to read the prompt file: {path}");
         ai_wait_failed() => ("无法等待 AI 命令退出", "Failed to wait for the AI command to exit");

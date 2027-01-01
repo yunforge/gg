@@ -25,8 +25,8 @@ pub fn highlight(code: &str, lang: &str) -> String {
     html
 }
 
-fn merged(code: &str) -> Vec<(Kind, String)> {
-    let mut out: Vec<(Kind, String)> = Vec::new();
+fn merged(code: &str) -> Vec<(TokenKind, String)> {
+    let mut out: Vec<(TokenKind, String)> = Vec::new();
     for (kind, text) in tokenize(code) {
         match out.last_mut() {
             Some((last_kind, last_text)) if *last_kind == kind => last_text.push_str(text),
@@ -52,7 +52,7 @@ pub fn escape_html(text: &str) -> String {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum TokenKind {
     Plain,
     Prompt,
     Comment,
@@ -65,19 +65,19 @@ enum Kind {
     Operator,
 }
 
-impl Kind {
+impl TokenKind {
     fn class(self) -> Option<&'static str> {
         Some(match self {
-            Kind::Plain => return None,
-            Kind::Prompt => "tok-prompt",
-            Kind::Comment => "tok-comment",
-            Kind::Str => "tok-str",
-            Kind::Variable => "tok-var",
-            Kind::Option => "tok-opt",
-            Kind::Command => "tok-cmd",
-            Kind::Keyword => "tok-kw",
-            Kind::Number => "tok-num",
-            Kind::Operator => "tok-op",
+            TokenKind::Plain => return None,
+            TokenKind::Prompt => "tok-prompt",
+            TokenKind::Comment => "tok-comment",
+            TokenKind::Str => "tok-str",
+            TokenKind::Variable => "tok-var",
+            TokenKind::Option => "tok-opt",
+            TokenKind::Command => "tok-cmd",
+            TokenKind::Keyword => "tok-kw",
+            TokenKind::Number => "tok-num",
+            TokenKind::Operator => "tok-op",
         })
     }
 }
@@ -90,7 +90,7 @@ enum Quote {
     Double,
 }
 
-fn tokenize(code: &str) -> Vec<(Kind, &str)> {
+fn tokenize(code: &str) -> Vec<(TokenKind, &str)> {
     let mut tokens = Vec::new();
     let mut quote = Quote::None;
     for line in code.split_inclusive('\n') {
@@ -99,7 +99,18 @@ fn tokenize(code: &str) -> Vec<(Kind, &str)> {
     tokens
 }
 
-fn scan_line<'a>(line: &'a str, quote: &mut Quote, out: &mut Vec<(Kind, &'a str)>) {
+/// 终端渲染用的 token 流；不支持的语言整体按纯文本返回。
+pub(crate) fn tokens<'a>(code: &'a str, lang: &str) -> Vec<(TokenKind, &'a str)> {
+    if is_supported(lang) {
+        tokenize(code)
+    } else if code.is_empty() {
+        Vec::new()
+    } else {
+        vec![(TokenKind::Plain, code)]
+    }
+}
+
+fn scan_line<'a>(line: &'a str, quote: &mut Quote, out: &mut Vec<(TokenKind, &'a str)>) {
     let len = line.len();
     let mut pos = 0usize;
     let mut at_command = true;
@@ -110,11 +121,11 @@ fn scan_line<'a>(line: &'a str, quote: &mut Quote, out: &mut Vec<(Kind, &'a str)
             let (end, closed) = quote_end(line, pos, terminator, *quote);
             let width = terminator.len_utf8();
             if closed {
-                push(out, Kind::Str, &line[pos..end + width]);
+                push(out, TokenKind::Str, &line[pos..end + width]);
                 *quote = Quote::None;
                 pos = end + width;
             } else {
-                push(out, Kind::Str, &line[pos..]);
+                push(out, TokenKind::Str, &line[pos..]);
                 pos = len;
             }
             continue;
@@ -122,7 +133,7 @@ fn scan_line<'a>(line: &'a str, quote: &mut Quote, out: &mut Vec<(Kind, &'a str)
         let rest = &line[pos..];
         let ch = rest.chars().next().expect("pos 在字符边界内");
         if at_line_start && ch == '$' && rest[1..].starts_with(' ') {
-            push(out, Kind::Prompt, &line[pos..pos + 1]);
+            push(out, TokenKind::Prompt, &line[pos..pos + 1]);
             pos += 1;
             at_line_start = false;
             at_command = true;
@@ -136,7 +147,7 @@ fn scan_line<'a>(line: &'a str, quote: &mut Quote, out: &mut Vec<(Kind, &'a str)
                     .next_back()
                     .is_some_and(|c| c.is_whitespace() || is_operator_char(c)) =>
             {
-                push(out, Kind::Comment, &line[pos..]);
+                push(out, TokenKind::Comment, &line[pos..]);
                 pos = len;
             }
             '\'' | '"' => {
@@ -145,20 +156,20 @@ fn scan_line<'a>(line: &'a str, quote: &mut Quote, out: &mut Vec<(Kind, &'a str)
                 } else {
                     Quote::Double
                 };
-                push(out, Kind::Str, &line[pos..pos + 1]);
+                push(out, TokenKind::Str, &line[pos..pos + 1]);
                 pos += 1;
             }
             '$' if rest.starts_with("$(") => {
-                push(out, Kind::Operator, &line[pos..pos + 2]);
+                push(out, TokenKind::Operator, &line[pos..pos + 2]);
                 pos += 2;
                 at_command = true;
             }
             '$' => {
                 let width = variable_width(rest);
                 let kind = if width == 1 {
-                    Kind::Plain
+                    TokenKind::Plain
                 } else {
-                    Kind::Variable
+                    TokenKind::Variable
                 };
                 push(out, kind, &line[pos..pos + width]);
                 pos += width;
@@ -167,18 +178,18 @@ fn scan_line<'a>(line: &'a str, quote: &mut Quote, out: &mut Vec<(Kind, &'a str)
                 let digits = count_while(rest, |c| c.is_ascii_digit());
                 if rest[digits..].starts_with(['<', '>']) {
                     let width = digits + count_while(&rest[digits..], is_operator_char).max(1);
-                    push(out, Kind::Operator, &line[pos..pos + width]);
+                    push(out, TokenKind::Operator, &line[pos..pos + width]);
                     pos += width;
                     at_command = true;
                 } else {
-                    push(out, Kind::Number, &line[pos..pos + digits]);
+                    push(out, TokenKind::Number, &line[pos..pos + digits]);
                     pos += digits;
                 }
             }
             c if is_operator_char(c) => {
                 let width = count_while(rest, is_operator_char).max(1);
                 let op = &rest[..width];
-                push(out, Kind::Operator, &line[pos..pos + width]);
+                push(out, TokenKind::Operator, &line[pos..pos + width]);
                 at_command = op.chars().any(|c| matches!(c, '|' | '&' | ';' | '('));
                 pos += width;
             }
@@ -186,33 +197,33 @@ fn scan_line<'a>(line: &'a str, quote: &mut Quote, out: &mut Vec<(Kind, &'a str)
                 let width = count_while(rest, is_word_char);
                 let word = &line[pos..pos + width];
                 let kind = if word.chars().all(|ch| ch == '-') {
-                    Kind::Plain
+                    TokenKind::Plain
                 } else if is_keyword(word) {
-                    Kind::Keyword
+                    TokenKind::Keyword
                 } else if is_option(word) {
-                    Kind::Option
+                    TokenKind::Option
                 } else if at_command {
-                    Kind::Command
+                    TokenKind::Command
                 } else {
-                    Kind::Plain
+                    TokenKind::Plain
                 };
                 push(out, kind, word);
                 pos += width;
-                at_command = kind == Kind::Keyword && matches!(word, "do" | "then" | "else");
+                at_command = kind == TokenKind::Keyword && matches!(word, "do" | "then" | "else");
             }
             _ => {
                 let width = count_while(rest, |c| {
                     !is_word_char(c) && !is_operator_char(c) && !"'\"$#".contains(c)
                 })
                 .max(1);
-                push(out, Kind::Plain, &line[pos..pos + width]);
+                push(out, TokenKind::Plain, &line[pos..pos + width]);
                 pos += width;
             }
         }
     }
 }
 
-fn push<'a>(out: &mut Vec<(Kind, &'a str)>, kind: Kind, text: &'a str) {
+fn push<'a>(out: &mut Vec<(TokenKind, &'a str)>, kind: TokenKind, text: &'a str) {
     if !text.is_empty() {
         out.push((kind, text));
     }

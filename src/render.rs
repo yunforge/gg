@@ -1,17 +1,18 @@
-//! Markdown 渲染：终端（优先 glow）与浏览器两条路径。
+//! Markdown 渲染：终端（内置渲染器）与浏览器两条路径。
+
+mod terminal;
 
 use crate::i18n::Language;
 use crate::utils::debug_log;
-use crate::utils::eprintln_safe;
+use crate::utils::layout;
+use crate::utils::output;
 use crate::utils::platform::{self, OpenTarget};
-use crate::utils::process::{Program, resolve_program};
 use crate::utils::syntax;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd, html};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
 /// 浏览器渲染临时文件的最长保留时长。
@@ -40,18 +41,9 @@ impl MarkdownRenderer {
         }
     }
 
-    /// 终端渲染失败时降级为原始 Markdown；标准输出写失败时返回错误。
     fn render_to_terminal(&self, markdown: &str) -> Result<()> {
-        if let Err(err) = self.render_with_glow(markdown) {
-            eprintln_safe!("{}", self.lang.glow_failed(&err.to_string()));
-            let text = if markdown.ends_with('\n') {
-                markdown.to_string()
-            } else {
-                format!("{markdown}\n")
-            };
-            crate::utils::output::write_text(io::stdout().lock(), &text, self.lang)?;
-        }
-        Ok(())
+        let rendered = terminal::render(markdown, layout::terminal_width(), terminal_color());
+        output::write_text(io::stdout().lock(), &rendered, self.lang)
     }
 
     fn render_to_browser(&self, markdown: &str, command: &str) -> Result<()> {
@@ -87,98 +79,19 @@ impl MarkdownRenderer {
         }
         Ok(())
     }
-
-    fn render_with_glow(&self, markdown: &str) -> Result<()> {
-        let spec = glow_bin();
-        let program =
-            resolve_program(&spec, self.lang).with_context(|| self.lang.glow_not_found(&spec))?;
-        match run_glow_via_stdin(&program, markdown, self.lang) {
-            Ok(()) => Ok(()),
-            Err(stdin_err) => {
-                debug_log!("render::render_with_glow: stdin 模式失败: {stdin_err}, 回退文件模式");
-                run_glow_via_file(&program, markdown, self.lang).map_err(|file_err| {
-                    anyhow::anyhow!(
-                        "{}",
-                        self.lang
-                            .glow_modes_failed(&stdin_err.to_string(), &file_err.to_string())
-                    )
-                })
-            }
-        }
-    }
 }
 
-fn run_glow_via_stdin(program: &Program, markdown: &str, lang: Language) -> Result<()> {
-    let mut child = program
-        .command()
-        .arg("-")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .with_context(|| lang.program_spawn_failed(&program.describe()))?;
-
-    // glow 可能提前退出导致 EPIPE；无论如何都要等待并回收，避免僵尸进程。
-    let write_result = match child.stdin.take() {
-        Some(mut stdin) => stdin.write_all(markdown.as_bytes()),
-        None => Ok(()),
-    };
-    let status = child.wait().context(lang.glow_wait_failed())?;
-    if let Err(err) = &write_result {
-        debug_log!("render::run_glow_via_stdin: 写入 stdin 失败: {err}");
+/// 非终端输出与 `NO_COLOR` 下只保留结构，不输出 ANSI 样式。
+fn terminal_color() -> bool {
+    if std::env::var_os("NO_COLOR").is_some_and(|value| !value.is_empty()) {
+        return false;
     }
-    if status.success() || exited_by_broken_pipe(&status) {
-        return Ok(());
-    }
-    let detail = match write_result {
-        Ok(()) => String::new(),
-        Err(err) => format!("（{}）", lang.glow_stdin_write_failed(&err.to_string())),
-    };
-    bail!("{}", lang.glow_exit_code(&status.to_string(), &detail))
-}
-
-fn run_glow_via_file(program: &Program, markdown: &str, lang: Language) -> Result<()> {
-    let mut file = tempfile::Builder::new()
-        .prefix("gg-render-")
-        .suffix(".md")
-        .tempfile()
-        .context(lang.temp_file_create_failed())?;
-    let shown = file.path().display().to_string();
-    file.write_all(markdown.as_bytes())
-        .with_context(|| lang.temp_file_write_failed(&shown))?;
-    file.flush()
-        .with_context(|| lang.temp_file_flush_failed(&shown))?;
-
-    let status = program
-        .command()
-        .arg(file.path())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .with_context(|| lang.program_spawn_failed(&program.describe()))?;
-    if status.success() || exited_by_broken_pipe(&status) {
-        return Ok(());
-    }
-    bail!("{}", lang.glow_file_exit_code(&status.to_string(), &shown));
-}
-
-/// 下游管道提前关闭时 glow 会以 SIGPIPE / 141 退出，这属于正常结束。
-fn exited_by_broken_pipe(status: &std::process::ExitStatus) -> bool {
-    #[cfg(unix)]
+    if std::env::var_os("TERM")
+        .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case("dumb"))
     {
-        use std::os::unix::process::ExitStatusExt;
-        if status.signal() == Some(13) {
-            return true;
-        }
+        return false;
     }
-    status.code() == Some(141)
-}
-
-fn glow_bin() -> String {
-    std::env::var("GG_GLOW_BIN")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "glow".to_string())
+    io::stdout().is_terminal()
 }
 
 /// 浏览器渲染产物集中目录（平台缓存目录，拿不到时退回系统临时目录）。
@@ -251,15 +164,18 @@ fn fill_template(template: &str, replacements: &[(&str, &str)]) -> String {
     output
 }
 
-fn markdown_to_html_body(markdown: &str) -> String {
-    let options = Options::ENABLE_TABLES
+pub(super) fn markdown_options() -> Options {
+    Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES
         | Options::ENABLE_HEADING_ATTRIBUTES
-        | Options::ENABLE_SMART_PUNCTUATION;
+        | Options::ENABLE_SMART_PUNCTUATION
+}
+
+fn markdown_to_html_body(markdown: &str) -> String {
     // 原始 HTML 必须在代码块高亮之前降级为纯文本，否则会把可信的 `Event::Html` 也转义。
-    let events: Vec<Event> = Parser::new_ext(markdown, options)
+    let events: Vec<Event> = Parser::new_ext(markdown, markdown_options())
         .map(sanitize_event)
         .map(escape_raw_html)
         .collect();
@@ -316,7 +232,7 @@ fn sanitize_event(event: Event<'_>) -> Event<'_> {
     }
 }
 
-fn sanitize_url(url: &str) -> String {
+pub(super) fn sanitize_url(url: &str) -> String {
     let probe: String = url
         .chars()
         .filter(|ch| !ch.is_ascii_control() && !ch.is_ascii_whitespace())
@@ -458,17 +374,6 @@ mod tests {
         assert_eq!(html.matches("<p>正文</p>").count(), 1, "{html}");
         let html = convert_md_to_html("正文", Language::Zh, "{{lang}}");
         assert!(html.contains("<title>{{lang}} · gg</title>"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn broken_pipe_glow_exit_is_treated_as_success() {
-        let program = Program {
-            bin: which::which("sh").expect("sh"),
-            args: Vec::new(),
-        };
-        run_glow_via_stdin(&program, "exit 141\n", Language::Zh).expect("141 应视为正常结束");
-        assert!(run_glow_via_stdin(&program, "exit 1\n", Language::Zh).is_err());
     }
 
     #[test]

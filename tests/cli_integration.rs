@@ -25,7 +25,6 @@ fn command_for(temp: &TempDir) -> Command {
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("NO_COLOR", "1")
-        .env("GG_GLOW_BIN", "__missing_glow_binary__")
         .env_remove("GG_NOTES_DIR")
         .env_remove("GG_EDITOR")
         .env_remove("VISUAL")
@@ -137,14 +136,11 @@ fn prepend_path(cmd: &mut Command, dir: &Path) {
 // ---------------------------------------------------------------- 基础查询
 
 #[test]
-fn query_existing_note_outputs_markdown() {
+fn query_existing_note_outputs_rendered_text() {
     let (_temp, notes_dir, mut cmd) = setup();
     write_note(&notes_dir, "ls", "# ls\n列出目录内容\n");
     cmd.arg("ls");
-    cmd.assert()
-        .success()
-        .stdout(predicate::str::contains("# ls"))
-        .stdout(predicate::str::contains("列出目录内容"));
+    cmd.assert().success().stdout("ls\n\n列出目录内容\n");
 }
 
 #[test]
@@ -1071,9 +1067,7 @@ fn uppercase_md_extension_is_queryable_and_removable() {
     let (_temp, notes_dir, mut cmd) = setup();
     fs::write(notes_dir.join("foo.MD"), "# foo\n").expect("写大写扩展名");
     cmd.arg("foo");
-    cmd.assert()
-        .success()
-        .stdout(predicate::str::contains("# foo"));
+    cmd.assert().success().stdout("foo\n");
 
     let (_temp, notes_dir, mut cmd) = setup();
     fs::write(notes_dir.join("foo.MD"), "# foo\n").expect("写大写扩展名");
@@ -1124,15 +1118,13 @@ fn global_options_after_query_command_are_recognized() {
     cmd.args(["ls", "--lang", "en"]);
     cmd.assert()
         .success()
-        .stdout(predicate::str::contains("# ls"))
+        .stdout("ls\n")
         .stderr(predicate::str::contains("Language configuration saved"));
 
     let (_temp, notes_dir, mut cmd) = setup();
     write_note(&notes_dir, "ls", "# ls\n");
     cmd.args(["ls", "-y"]);
-    cmd.assert()
-        .success()
-        .stdout(predicate::str::contains("# ls"));
+    cmd.assert().success().stdout("ls\n");
 }
 
 #[test]
@@ -1168,7 +1160,6 @@ fn stdout_write_failure_exits_with_runtime_error() {
         .env("XDG_CONFIG_HOME", &appdata)
         .env("HOME", &home)
         .env("NO_COLOR", "1")
-        .env("GG_GLOW_BIN", "__missing_glow_binary__")
         .env_remove("GG_NOTES_DIR")
         .env_remove("GG_EDITOR")
         .env_remove("VISUAL")
