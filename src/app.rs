@@ -10,9 +10,11 @@ use crate::notes;
 use crate::prompt::ConsolePrompter;
 use crate::render::{MarkdownRenderer, OutputTarget};
 use crate::utils::debug_log;
+use crate::utils::eprintln_safe;
 use crate::utils::output;
 use crate::utils::{layout, spinner};
 use anyhow::{Context, Result};
+use std::collections::HashSet;
 use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -35,28 +37,41 @@ fn miss_message(command: &str, suggestions: &[String], lang: Language) -> String
 
 pub fn run(cli: Cli, lang: Language) -> Result<ExitCode> {
     let parts = cli.into_parts();
-    validate_output_flags(&parts, lang)?;
-    let notes_dir = config::resolve_notes_dir(parts.notes_dir, lang)?;
     let mut config = AppConfig::load(lang)?;
+    let requested_lang = match parts.lang.as_deref() {
+        Some(raw) => Some(
+            Language::parse(raw)
+                .ok_or_else(|| error::usage(config.language().invalid_language(raw)))?,
+        ),
+        None => None,
+    };
+    let effective_lang = requested_lang.unwrap_or(config.language());
+    validate_output_flags(&parts, effective_lang)?;
+    let notes_dir = config::resolve_notes_dir(parts.notes_dir, effective_lang)?;
+    validate_action(&parts.action, effective_lang)?;
     let config_only = matches!(parts.action, Action::None)
         && (parts.set_editor.is_some() || parts.lang.is_some());
 
     // 先应用 `--lang` 再应用 `--set-editor`：两条确认信息都用本次要求的语言。
-    if let Some(raw) = parts.lang {
-        let Some(chosen) = Language::parse(&raw) else {
-            return Err(error::usage(config.language().invalid_language(&raw)));
-        };
+    if let Some(chosen) = requested_lang {
         config.language = Some(chosen);
         config.save(chosen)?;
-        eprintln!("{}", chosen.saved_language_config());
+        eprintln_safe!("{}", chosen.saved_language_config());
     }
-    if let Some(editor) = parts.set_editor {
-        let problem = editor::spec_problem(&editor, lang);
-        config.editor = Some(editor);
-        config.save(lang)?;
-        eprintln!("{}", config.language().saved_editor_config());
-        if let Some(reason) = problem {
-            eprintln!("{}", config.language().set_editor_unusable(&reason));
+    if let Some(raw_editor) = parts.set_editor {
+        let editor = raw_editor.trim();
+        if editor.is_empty() {
+            config.editor = None;
+            config.save(effective_lang)?;
+            eprintln_safe!("{}", config.language().saved_editor_config());
+        } else {
+            let problem = editor::spec_problem(editor, effective_lang);
+            config.editor = Some(editor.to_string());
+            config.save(effective_lang)?;
+            eprintln_safe!("{}", config.language().saved_editor_config());
+            if let Some(reason) = problem {
+                eprintln_safe!("{}", config.language().set_editor_unusable(&reason));
+            }
         }
     }
     if config_only {
@@ -64,11 +79,15 @@ pub fn run(cli: Cli, lang: Language) -> Result<ExitCode> {
     }
 
     let prompter = ConsolePrompter::new(config.language());
-    if config.is_first_run() && prompter.is_interactive() {
-        let chosen = ask_language(&prompter)?;
-        config.language = Some(chosen);
-        config.save(chosen)?;
-        eprintln!("{}", chosen.saved_language_config());
+    if config.is_first_run() {
+        if prompter.is_interactive() {
+            let chosen = ask_language(&prompter)?;
+            config.language = Some(chosen);
+            config.save(chosen)?;
+            eprintln_safe!("{}", chosen.saved_language_config());
+        } else {
+            default_first_run(&mut config);
+        }
     }
     let lang = config.language();
 
@@ -84,9 +103,6 @@ pub fn run(cli: Cli, lang: Language) -> Result<ExitCode> {
             Ok(ExitCode::from(code))
         }
         Action::Search { keyword, content } => {
-            if keyword.trim().is_empty() {
-                return Err(error::usage(lang.search_keyword_empty()));
-            }
             let matched = if content {
                 let found = notes::search_notes_by_content(&notes_dir, &keyword, lang)?;
                 warn_skipped(&found.skipped, lang);
@@ -112,11 +128,10 @@ pub fn run(cli: Cli, lang: Language) -> Result<ExitCode> {
             } else {
                 lang.search_no_match_name(&keyword)
             };
-            eprintln!("{message}");
+            eprintln_safe!("{message}");
             Ok(ExitCode::from(EXIT_NOTE_NOT_FOUND))
         }
         Action::Query(command) => {
-            default_first_run(&mut config, lang);
             let renderer = MarkdownRenderer::new(lang);
             let editor = SystemEditor::from_config(&config);
             let generator = AiNoteGenerator::from_invocation(
@@ -145,18 +160,44 @@ pub fn run(cli: Cli, lang: Language) -> Result<ExitCode> {
             Ok(ExitCode::from(code))
         }
         Action::None => {
-            default_first_run(&mut config, lang);
             print_help(lang)?;
             Ok(ExitCode::SUCCESS)
         }
     }
 }
 
-fn default_first_run(config: &mut AppConfig, lang: Language) {
+fn validate_action(action: &Action, lang: Language) -> Result<()> {
+    match action {
+        Action::Query(command) => notes::validate_command_name(command, lang),
+        Action::Search { keyword, .. } => {
+            if keyword.trim().is_empty() {
+                Err(error::usage(lang.search_keyword_empty()))
+            } else {
+                Ok(())
+            }
+        }
+        Action::Remove(commands) => {
+            if commands.is_empty() {
+                return Err(error::usage(lang.remove_needs_a_target()));
+            }
+            for command in commands {
+                notes::validate_command_name(command, lang)?;
+            }
+            Ok(())
+        }
+        Action::List | Action::None => Ok(()),
+    }
+}
+
+fn default_first_run(config: &mut AppConfig) {
     if config.is_first_run() {
+        let lang = config.language();
         config.language = Some(lang);
-        config.save(lang).ok();
-        eprintln!("{}", lang.first_run_default_note());
+        if config.save(lang).is_ok() {
+            eprintln_safe!("{}", lang.first_run_default_note());
+        } else {
+            debug_log!("app::default_first_run: 保存默认语言配置失败");
+        }
     }
 }
 
@@ -222,7 +263,7 @@ fn warn_skipped(skipped: &[notes::Skipped], lang: Language) {
     if skipped.is_empty() {
         return;
     }
-    eprintln!("{}", lang.notes_skipped(&skipped.len().to_string()));
+    eprintln_safe!("{}", lang.notes_skipped(&skipped.len().to_string()));
     for entry in skipped {
         debug_log!(
             "app::warn_skipped: 跳过 {} —— {}",
@@ -245,24 +286,26 @@ fn remove_notes(
     }
     let mut targets: Vec<(String, PathBuf)> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
     for command in commands {
+        if !seen.insert(command.as_str()) {
+            continue;
+        }
         notes::validate_command_name(command, lang)?;
-        let path = notes::note_path(notes_dir, command);
-        if path.is_file() {
-            targets.push((command.clone(), path));
-        } else {
-            missing.push(command.clone());
+        match notes::resolve_note_path(notes_dir, command) {
+            Some(path) => targets.push((command.clone(), path)),
+            None => missing.push(command.clone()),
         }
     }
     for command in &missing {
-        eprintln!("{}", lang.note_not_found_alone(command));
+        eprintln_safe!("{}", lang.note_not_found_alone(command));
     }
     if targets.is_empty() {
         return Ok(EXIT_NOTE_NOT_FOUND);
     }
     if !assume_yes {
         if !prompter.is_interactive() {
-            eprintln!("{}", lang.remove_needs_confirmation());
+            eprintln_safe!("{}", lang.remove_needs_confirmation());
             return Ok(EXIT_NOTE_NOT_FOUND);
         }
         let names = targets
@@ -272,16 +315,24 @@ fn remove_notes(
             .join(", ");
         // 默认否定：删除不可逆，直接回车不该删掉东西。
         if !prompter.confirm(&lang.ask_remove_note(&names), false)? {
-            eprintln!("{}", lang.remove_cancelled());
+            eprintln_safe!("{}", lang.remove_cancelled());
             return Ok(EXIT_NOTE_NOT_FOUND);
         }
     }
+    let mut removed_any = false;
     for (command, path) in &targets {
-        notes::remove_note(notes_dir, command, lang)?;
-        eprintln!("{}", lang.note_removed(&path.display().to_string()));
+        if notes::remove_note_file(path, lang)? {
+            removed_any = true;
+            eprintln_safe!("{}", lang.note_removed(&path.display().to_string()));
+        } else {
+            eprintln_safe!("{}", lang.note_not_found_alone(command));
+        }
+    }
+    if !removed_any {
+        return Ok(EXIT_NOTE_NOT_FOUND);
     }
     if let Some(repo) = enclosing_git_repository(notes_dir) {
-        eprintln!("{}", lang.remove_hint_git(&repo.display().to_string()));
+        eprintln_safe!("{}", lang.remove_hint_git(&repo.display().to_string()));
     }
     Ok(0)
 }
@@ -294,16 +345,15 @@ fn enclosing_git_repository(notes_dir: &Path) -> Option<PathBuf> {
     start
         .ancestors()
         .filter(|dir| !dir.as_os_str().is_empty())
-        .take(4)
         .find(|dir| dir.join(".git").exists())
         .map(Path::to_path_buf)
 }
 
 fn ask_language(prompter: &ConsolePrompter) -> Result<Language> {
     let bootstrap = Language::default();
-    eprintln!("{}", bootstrap.first_run_header());
-    eprintln!("{}", bootstrap.first_run_option_zh());
-    eprintln!("{}", bootstrap.first_run_option_en());
+    eprintln_safe!("{}", bootstrap.first_run_header());
+    eprintln_safe!("{}", bootstrap.first_run_option_zh());
+    eprintln_safe!("{}", bootstrap.first_run_option_en());
     let chosen = prompter.choose(
         &bootstrap.first_run_prompt(),
         &["zh", "en"],
@@ -337,7 +387,7 @@ impl QueryService<'_> {
         if options.edit {
             let ensured = notes::ensure_note_file(self.notes_dir, command, lang)?;
             if ensured.created {
-                eprintln!("{}", lang.note_created(&ensured.path.display().to_string()));
+                eprintln_safe!("{}", lang.note_created(&ensured.path.display().to_string()));
             }
             self.editor.open(&ensured.path)?;
             return Ok(0);
@@ -348,28 +398,32 @@ impl QueryService<'_> {
         }
         let found = notes::scan_commands(self.notes_dir, lang)?;
         let suggestions = notes::suggest_commands(command, &found.items, SUGGESTION_LIMIT);
-        eprintln!("{}", miss_message(command, &suggestions, lang));
+        eprintln_safe!("{}", miss_message(command, &suggestions, lang));
         self.ai_fallback(command, options)
     }
 
     fn ai_fallback(&self, command: &str, options: QueryOptions) -> Result<u8> {
         let lang = self.config.language();
         if matches!(self.config.ai_invocation(), AiInvocation::Disabled) {
-            eprintln!("{}", lang.ai_disabled());
+            eprintln_safe!("{}", lang.ai_disabled());
             return Ok(EXIT_NOTE_NOT_FOUND);
         }
-        if !self.generator.is_available() {
-            eprintln!("{}", lang.ai_tool_missing(&self.generator.description()));
+        if let Err(err) = self.generator.check_available() {
+            debug_log!("app::ai_fallback: {err:#}");
+            eprintln_safe!(
+                "{}",
+                lang.ai_command_unusable(&self.generator.description(), &format!("{err:#}"))
+            );
             return Ok(EXIT_NOTE_NOT_FOUND);
         }
         // 非交互场景默认不得静默调用 AI；`ask_before_ai = false` 或 `--yes` 显式授权。
         if self.config.ask_before_ai && !options.assume_yes {
             if !self.prompter.is_interactive() {
-                eprintln!("{}", lang.ai_skipped_non_interactive());
+                eprintln_safe!("{}", lang.ai_skipped_non_interactive());
                 return Ok(EXIT_NOTE_NOT_FOUND);
             }
             if !self.prompter.confirm(&lang.ask_generate_note(), true)? {
-                eprintln!("{}", lang.ai_cancelled());
+                eprintln_safe!("{}", lang.ai_cancelled());
                 return Ok(EXIT_NOTE_NOT_FOUND);
             }
         }
@@ -378,7 +432,7 @@ impl QueryService<'_> {
         let mut spinner =
             spinner::Spinner::start(label.clone(), spinner::stderr_supports_animation());
         if !spinner.is_active() {
-            eprintln!("{label}");
+            eprintln_safe!("{label}");
         }
         let result = self
             .generator
@@ -387,10 +441,10 @@ impl QueryService<'_> {
         let generated = result?;
         if self.should_save(options)? {
             let path = notes::write_note(self.notes_dir, command, &generated, lang)?;
-            eprintln!("{}", lang.note_saved(&path.display().to_string()));
-            eprintln!("{}", lang.note_ready_hint(command));
+            eprintln_safe!("{}", lang.note_saved(&path.display().to_string()));
+            eprintln_safe!("{}", lang.note_ready_hint(command));
         } else {
-            eprintln!("{}", lang.save_skipped());
+            eprintln_safe!("{}", lang.save_skipped());
             self.renderer.render(&generated, options.target, command)?;
         }
         Ok(0)

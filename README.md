@@ -90,11 +90,12 @@ gg show rm               # 显式查询（用于被同名子命令占用的命�
 | `-e`, `--edit` | 在编辑器中打开笔记 |
 | `-y`, `--yes` | 对所有询问自动回答「是」（含 AI 生成、保存与删除） |
 | `--set-editor <EDITOR>` | 设置默认编辑器并写入配置 |
-| `--lang <LANG>` | 设置显示语言 `zh` / `en` 并写入配置 |
+| `--lang <LANG>` | 设置显示语言 `zh` / `en`（也接受 `zh-cn`、`en-us` 等别名）并写入配置 |
 
 `-b` 与 `-e` 只修饰**查询动作**（`gg <命令>` 与 `gg show <命令>`），两者互斥：
 同时给出、或用在 `list` / `search` / `rm` 上，都按用法错误退出（2），而不是静默
-忽略其中一个。不带任何动作时（`gg -b`）照常打印帮助。
+忽略其中一个。不带任何动作时（`gg -b`）照常打印帮助。全局选项既可放在查询
+命令之前，也可放在其后（如 `gg ls -b`、`gg foo --lang en`）。
 
 `--set-editor` 与 `--lang` 只写配置，不会吞掉同一次调用里的子命令：
 `gg --lang en list` 会先保存语言，再按英文列出笔记；单独使用（`gg --lang en`）
@@ -117,10 +118,11 @@ gg show rm               # 显式查询（用于被同名子命令占用的命�
 
 ## 配置
 
-配置文件：Linux/macOS 为 `~/.config/gg/config.toml`，Windows 为 `%APPDATA%\gg\config.toml`。
+配置文件：Linux 为 `~/.config/gg/config.toml`，macOS 为
+`~/Library/Application Support/gg/config.toml`，Windows 为 `%APPDATA%\gg\config.toml`。
 
 ```toml
-language = "zh"           # 显示语言
+language = "zh"           # 显示语言（也接受 zh-cn、en-us 等别名）
 editor = "hx"             # 默认编辑器，支持带参数，如 "code -w"
 
 ask_before_ai = true      # 调用 AI 前询问
@@ -132,7 +134,8 @@ ai_note_language = "zh-CN"
 ai_timeout_seconds = 180  # AI 最长等待秒数，0 表示不限制
 ```
 
-取值写错会在启动时直接报错并指出问题所在，不会静默降级。
+取值写错会在启动时直接报错并指出问题所在，不会静默降级。通过 `--lang` /
+`--set-editor` 写回配置会重新序列化整个文件，手写注释与字段顺序不会保留。
 
 ### 环境变量
 
@@ -171,7 +174,7 @@ $ gg rsync
 
 ```toml
 ai_command = "llm -m gpt-4o"
-ai_command = "my-tool --flag {prompt}"    # 或用 {prompt} 指定位置
+ai_command = "my-tool --flag {prompt}"    # 或用 {prompt} 指定位置（可多次出现、可嵌入参数）
 
 # Windows 路径含反斜杠，用 TOML 字面量字符串（单引号）免转义：
 # ai_command = 'C:\Tools\my-tool.exe --flag'
@@ -216,8 +219,8 @@ ai_command = "my-tool --flag {prompt}"    # 或用 {prompt} 指定位置
 
 ## 注意事项
 
-- 仅支持「单词命令名」，不能含空格，也不能含 `/`、`\`、`:`
-- 仅识别 `.md` 笔记文件
+- 仅支持「单词命令名」，不能含空格、控制字符，也不能含 `/`、`\`、`:`
+- 仅识别 `.md` 笔记文件（扩展名大小写不敏感，如 `.MD`）
 - `list`、`search`、`rm`、`show`、`help` 是子命令名，不能作为普通查询命令名直接使用；
   被占用的名字（典型是 `rm`）可以用 `gg show <命令>` 查询
 - `gg rm` 不可逆，非交互终端需显式 `-y`；若笔记目录在 git 仓库内会提示找回方式

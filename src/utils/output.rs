@@ -33,6 +33,15 @@ pub fn write_text<W: Write>(mut out: W, text: &str, lang: Language) -> Result<()
     check(out.write_all(text.as_bytes()), lang)?;
     check(out.flush(), lang)
 }
+
+/// 写一行诊断信息到 stderr。写失败（stderr 关闭或写满）时静默忽略，
+/// 避免 `eprintln!` 在输出错误时 panic。
+pub fn stderr_line(args: std::fmt::Arguments<'_>) {
+    let mut stderr = io::stderr().lock();
+    let _ = stderr.write_fmt(args);
+    let _ = stderr.write_all(b"\n");
+    let _ = stderr.flush();
+}
 #[cfg(test)]
 mod tests {
     use super::*;

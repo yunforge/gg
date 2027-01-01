@@ -9,11 +9,21 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 /// 提示词占位符，用于把提示词插到参数中间。
 const PROMPT_PLACEHOLDER: &str = "{prompt}";
+
+/// 解析命令行时替换 `{prompt}` 的内部哨兵，解析完再还原成参数片段。
+const PROMPT_SENTINEL: &str = "\u{1f}GG_PROMPT\u{1f}";
+
+/// 单个 AI 输出流的读取上限。
+const MAX_AI_OUTPUT_MIB: u64 = 16;
+const MAX_AI_OUTPUT_BYTES: u64 = MAX_AI_OUTPUT_MIB * 1024 * 1024;
+
+/// 错误详情中保留的 stderr 字符数。
+const MAX_STDERR_CHARS: usize = 2000;
 
 /// 内置提示词；配置目录下的 `AGENTS.md` 可覆盖它。
 const DEFAULT_PROMPT: &str = include_str!("assets/default_prompt.md");
@@ -54,12 +64,13 @@ impl AiNoteGenerator {
         }
     }
 
+    pub fn check_available(&self) -> Result<()> {
+        self.resolve().map(|_| ())
+    }
+
     pub fn is_available(&self) -> bool {
-        let Some(spec) = &self.spec else {
-            return false;
-        };
-        match AiCommand::parse(spec, self.lang) {
-            Ok(_) => true,
+        match self.check_available() {
+            Ok(()) => true,
             Err(err) => {
                 debug_log!("ai::is_available: {err:#}");
                 false
@@ -91,8 +102,10 @@ impl AiNoteGenerator {
             self.timeout
         );
         let prompt = build_prompt(command, language, &self.prompt_template()?);
+        let started = Instant::now();
         let mut child = ai_command
             .command_for(&prompt)
+            .stdin(Stdio::null())
             // stdout 与 stderr 都用内部管道，避免超时被杀的孙进程占着调用方的管道。
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -111,17 +124,21 @@ impl AiNoteGenerator {
         let stdout_reader = spawn_reader(stdout);
         let stderr_reader = spawn_reader(stderr);
         let status = match self.timeout {
-            Some(timeout) => wait_with_timeout(&mut child, timeout)?,
+            Some(timeout) => {
+                wait_with_timeout(&mut child, timeout.saturating_sub(started.elapsed()))?
+            }
             None => Some(child.wait().context(self.lang.ai_wait_failed())?),
         };
-        // 超时时不 join 读取线程：孙进程可能仍持有管道写端，read_to_end 会一直阻塞。
         let Some(status) = status else {
             let seconds = self.timeout.unwrap_or_default().as_secs();
             bail!("{}", self.lang.ai_timeout(seconds));
         };
-        let stdout_bytes = join_reader(stdout_reader, self.lang)?;
-        let stderr_bytes = join_reader(stderr_reader, self.lang)?;
-        let stderr_text = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+        let stdout_bytes = receive_reader(stdout_reader, self.timeout, started, self.lang)?;
+        let stderr_bytes = receive_reader(stderr_reader, self.timeout, started, self.lang)?;
+        if stdout_bytes.len() as u64 > MAX_AI_OUTPUT_BYTES {
+            bail!("{}", self.lang.ai_output_too_large(MAX_AI_OUTPUT_MIB));
+        }
+        let stderr_text = truncate_stderr(String::from_utf8_lossy(&stderr_bytes).trim());
         if !stderr_text.is_empty() {
             debug_log!("ai::generate: stderr: {stderr_text}");
         }
@@ -147,11 +164,57 @@ impl AiNoteGenerator {
     }
 }
 
+/// 参数模板中的片段：普通文本或提示词占位符。
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ArgPart {
+    Literal(String),
+    Prompt,
+}
+
+/// 单个命令行参数的模板，支持参数内嵌多个 `{prompt}`。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ArgTemplate {
+    parts: Vec<ArgPart>,
+}
+
+impl ArgTemplate {
+    fn parse(raw: &str) -> Self {
+        let mut parts = Vec::new();
+        let mut rest = raw;
+        while let Some(index) = rest.find(PROMPT_SENTINEL) {
+            if index > 0 {
+                parts.push(ArgPart::Literal(rest[..index].to_string()));
+            }
+            parts.push(ArgPart::Prompt);
+            rest = &rest[index + PROMPT_SENTINEL.len()..];
+        }
+        if !rest.is_empty() {
+            parts.push(ArgPart::Literal(rest.to_string()));
+        }
+        if parts.is_empty() {
+            parts.push(ArgPart::Literal(String::new()));
+        }
+        Self { parts }
+    }
+
+    fn render(&self, prompt: Option<&str>) -> String {
+        let mut output = String::new();
+        for part in &self.parts {
+            match part {
+                ArgPart::Literal(text) => output.push_str(text),
+                ArgPart::Prompt => output.push_str(prompt.unwrap_or(PROMPT_PLACEHOLDER)),
+            }
+        }
+        output
+    }
+}
+
 /// 一条解析完成的 AI 命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiCommand {
     program: Program,
-    after: Vec<String>,
+    args: Vec<ArgTemplate>,
+    append_prompt: bool,
 }
 
 impl AiCommand {
@@ -161,51 +224,105 @@ impl AiCommand {
         if spec.is_empty() {
             bail!("{}", lang.ai_command_empty());
         }
-        match spec.split_once(PROMPT_PLACEHOLDER) {
-            Some((head, tail)) => {
-                let program = resolve_program(head.trim(), lang)
-                    .with_context(|| lang.ai_command_head_parse_failed(head, PROMPT_PLACEHOLDER))?;
-                let after = split_command_line(tail, lang)
-                    .with_context(|| lang.ai_command_tail_parse_failed(tail, PROMPT_PLACEHOLDER))?;
-                Ok(Self { program, after })
-            }
-            None => Ok(Self {
-                program: resolve_program(spec, lang)?,
-                after: Vec::new(),
-            }),
+        let has_placeholder = spec.contains(PROMPT_PLACEHOLDER);
+        let replaced = spec.replace(PROMPT_PLACEHOLDER, PROMPT_SENTINEL);
+        if has_placeholder
+            && let Ok(tokens) = split_command_line(&replaced, lang)
+            && tokens
+                .first()
+                .is_some_and(|token| token.contains(PROMPT_SENTINEL))
+        {
+            bail!("{}", lang.ai_command_prompt_as_program());
         }
+        let mut program = resolve_program(&replaced, lang)?;
+        if program.bin.to_string_lossy().contains(PROMPT_SENTINEL) {
+            bail!("{}", lang.ai_command_prompt_as_program());
+        }
+        let raw_args = std::mem::take(&mut program.args);
+        let args = raw_args.iter().map(|arg| ArgTemplate::parse(arg)).collect();
+        Ok(Self {
+            program,
+            args,
+            append_prompt: !has_placeholder,
+        })
     }
 
     pub fn command_for(&self, prompt: &str) -> Command {
         let mut command = self.program.command();
-        command.arg(prompt).args(&self.after);
+        for arg in &self.args {
+            command.arg(arg.render(Some(prompt)));
+        }
+        if self.append_prompt {
+            command.arg(prompt);
+        }
         command
     }
 
     pub fn describe(&self) -> String {
         let mut parts = vec![self.program.describe()];
-        parts.extend(self.after.iter().cloned());
+        parts.extend(self.args.iter().map(|arg| arg.render(None)));
+        if self.append_prompt {
+            parts.push(PROMPT_PLACEHOLDER.to_string());
+        }
         parts.join(" ")
     }
 }
 
-fn spawn_reader<R: Read + Send + 'static>(mut source: R) -> JoinHandle<std::io::Result<Vec<u8>>> {
+fn spawn_reader<R: Read + Send + 'static>(
+    mut source: R,
+) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let mut buffer = Vec::new();
-        source.read_to_end(&mut buffer)?;
-        Ok(buffer)
-    })
+        let result = source
+            .by_ref()
+            .take(MAX_AI_OUTPUT_BYTES + 1)
+            .read_to_end(&mut buffer)
+            .map(|_| buffer);
+        let _ = sender.send(result);
+    });
+    receiver
 }
 
-fn join_reader(handle: JoinHandle<std::io::Result<Vec<u8>>>, lang: Language) -> Result<Vec<u8>> {
-    handle
-        .join()
-        .map_err(|_| anyhow!("{}", lang.ai_reader_thread_failed()))?
-        .context(lang.ai_output_read_failed())
+fn receive_reader(
+    receiver: mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    timeout: Option<Duration>,
+    started: Instant,
+    lang: Language,
+) -> Result<Vec<u8>> {
+    let result = match timeout {
+        Some(timeout) => {
+            let remaining = timeout
+                .saturating_sub(started.elapsed())
+                .max(Duration::from_millis(100));
+            receiver.recv_timeout(remaining).map_err(|err| match err {
+                mpsc::RecvTimeoutError::Timeout => {
+                    anyhow!("{}", lang.ai_timeout(timeout.as_secs()))
+                }
+                mpsc::RecvTimeoutError::Disconnected => {
+                    anyhow!("{}", lang.ai_reader_thread_failed())
+                }
+            })?
+        }
+        None => receiver
+            .recv()
+            .map_err(|_| anyhow!("{}", lang.ai_reader_thread_failed()))?,
+    };
+    result.context(lang.ai_output_read_failed())
+}
+
+fn truncate_stderr(text: &str) -> String {
+    if text.chars().count() <= MAX_STDERR_CHARS {
+        return text.to_string();
+    }
+    let mut truncated: String = text.chars().take(MAX_STDERR_CHARS).collect();
+    truncated.push('…');
+    truncated
 }
 
 /// 去掉模型习惯性加上的标题，并清理行尾空格与多余空行。
 pub fn sanitize_generated_note(markdown: &str) -> String {
+    let markdown = markdown.strip_prefix('\u{feff}').unwrap_or(markdown);
     let lines: Vec<&str> = markdown.lines().map(str::trim_end).collect();
     let mut start = 0;
     if let Some(index) = lines.iter().position(|line| !line.trim().is_empty()) {
@@ -293,22 +410,38 @@ mod tests {
             "`pwd`：显示当前工作目录。\n\n## 输出格式\n"
         );
         assert_eq!(sanitize_generated_note("# 只有标题\n"), "");
+        assert_eq!(
+            sanitize_generated_note("\u{feff}# 标题\n\n正文\n"),
+            "正文\n"
+        );
         let exe = std::env::current_exe().expect("current_exe");
+        let command_args = |command: &AiCommand, prompt: &str| -> Vec<String> {
+            command
+                .command_for(prompt)
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect()
+        };
         let appended = AiCommand::parse(&format!("\"{}\" -c echo", exe.display()), Language::Zh)
             .expect("解析");
-        assert_eq!(
-            appended.program.args,
-            vec!["-c".to_string(), "echo".to_string()]
-        );
+        assert!(appended.program.args.is_empty());
+        assert_eq!(command_args(&appended, "PROMPT"), ["-c", "echo", "PROMPT"]);
         let placed = AiCommand::parse(
             &format!("\"{}\" -c {{prompt}} --flag", exe.display()),
             Language::Zh,
         )
         .expect("解析");
-        assert_eq!(
-            (placed.program.args, placed.after),
-            (vec!["-c".to_string()], vec!["--flag".to_string()])
-        );
+        assert_eq!(command_args(&placed, "PROMPT"), ["-c", "PROMPT", "--flag"]);
+        assert!(placed.describe().contains("-c {prompt} --flag"));
+        let embedded = AiCommand::parse(
+            &format!("\"{}\" --prompt={{prompt}} -x {{prompt}}", exe.display()),
+            Language::Zh,
+        )
+        .expect("解析");
+        assert_eq!(command_args(&embedded, "P"), ["--prompt=P", "-x", "P"]);
+        let err = AiCommand::parse("{prompt} --flag", Language::Zh).expect_err("占位符不能当程序");
+        assert!(format!("{err:#}").contains("可执行文件名"));
+        assert!(AiCommand::parse("{prompt}", Language::Zh).is_err());
         assert!(AiCommand::parse("   ", Language::Zh).is_err());
         assert!(
             format!(
@@ -317,5 +450,21 @@ mod tests {
             )
             .contains("__gg_no_such_ai__")
         );
+    }
+
+    #[test]
+    fn reader_times_out_without_blocking_forever() {
+        let (sender, receiver) = mpsc::channel();
+        let started = Instant::now();
+        let err = receive_reader(
+            receiver,
+            Some(Duration::from_millis(50)),
+            started,
+            Language::Zh,
+        )
+        .expect_err("应超时");
+        assert!(format!("{err:#}").contains("未返回"), "{err:#}");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        drop(sender);
     }
 }

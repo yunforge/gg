@@ -575,6 +575,32 @@ fn ai_provider_none_disables_fallback() {
 }
 
 #[test]
+fn malformed_ai_command_reports_the_parse_reason() {
+    let (temp, _notes_dir, mut cmd) = setup();
+    write_config(
+        &temp,
+        "language = \"zh\"\nai_provider = \"none\"\nai_command = 'tool \"--prompt={prompt}'\nask_before_ai = false\n",
+    );
+    cmd.arg("foo");
+    cmd.assert()
+        .failure()
+        .code(3)
+        .stderr(predicate::str::contains("引号"))
+        .stderr(predicate::str::contains("已跳过 AI 回退"));
+
+    let (temp, _notes_dir, mut cmd) = setup();
+    write_config(
+        &temp,
+        "language = \"zh\"\nai_provider = \"none\"\nai_command = '{prompt} --flag'\nask_before_ai = false\n",
+    );
+    cmd.arg("foo");
+    cmd.assert()
+        .failure()
+        .code(3)
+        .stderr(predicate::str::contains("可执行文件名"));
+}
+
+#[test]
 fn custom_ai_command_takes_precedence_over_preset() {
     let (temp, _notes_dir, mut cmd) = setup();
     let (tool, called) = fake_ai_tool(temp.path(), "mytool", "TAG-CUSTOM");
@@ -934,10 +960,21 @@ fn set_editor_warns_but_still_saves_for_an_unresolvable_spec() {
 fn set_editor_accepts_a_blank_value_as_clearing() {
     let temp = TempDir::new().expect("tempdir");
     let mut cmd = command_for(&temp);
+    cmd.args(["--set-editor", "ok-editor"]);
+    cmd.assert().success();
+    let config_path = temp.path().join("appdata").join("gg").join("config.toml");
+    assert!(
+        fs::read_to_string(&config_path)
+            .expect("配置")
+            .contains("ok-editor")
+    );
+    let mut cmd = command_for(&temp);
     cmd.args(["--set-editor", "   "]);
     cmd.assert()
         .success()
         .stderr(predicate::str::contains("不可用").not());
+    let raw = fs::read_to_string(&config_path).expect("配置");
+    assert!(!raw.contains("ok-editor"), "空白值应清除编辑器配置:\n{raw}");
 }
 
 #[test]
@@ -1007,4 +1044,142 @@ fn path_traversal_is_rejected() {
         .failure()
         .code(2)
         .stderr(predicate::str::contains("路径字符"));
+}
+
+// ---------------------------------------------------------------- 边界条件回归
+
+#[test]
+fn empty_notes_dir_is_rejected_and_empty_env_falls_back_to_default() {
+    let temp = TempDir::new().expect("tempdir");
+    let mut cmd = command_for(&temp);
+    cmd.args(["--notes-dir", "   ", "list"]);
+    cmd.assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("笔记目录不能为空"));
+
+    let default_notes = temp.path().join("appdata").join("gg").join("notes");
+    write_note(&default_notes, "ls", "# ls\n");
+    let mut cmd = command_for(&temp);
+    cmd.env("GG_NOTES_DIR", "");
+    cmd.arg("list");
+    cmd.assert().success().stdout("ls\n");
+}
+
+#[test]
+fn uppercase_md_extension_is_queryable_and_removable() {
+    let (_temp, notes_dir, mut cmd) = setup();
+    fs::write(notes_dir.join("foo.MD"), "# foo\n").expect("写大写扩展名");
+    cmd.arg("foo");
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("# foo"));
+
+    let (_temp, notes_dir, mut cmd) = setup();
+    fs::write(notes_dir.join("foo.MD"), "# foo\n").expect("写大写扩展名");
+    cmd.args(["-y", "rm", "foo"]);
+    cmd.assert()
+        .success()
+        .stderr(predicate::str::contains("已删除笔记"));
+    assert!(!notes_dir.join("foo.MD").exists());
+}
+
+#[test]
+fn list_skips_invalid_note_names_and_reports_them() {
+    let (_temp, notes_dir, mut cmd) = setup();
+    write_note(&notes_dir, "ok", "# ok\n");
+    fs::write(notes_dir.join("bad name.md"), "# bad\n").expect("写非法名称");
+    cmd.arg("list");
+    cmd.assert()
+        .success()
+        .stdout("ok\n")
+        .stderr(predicate::str::contains("有 1 个条目无法读取"));
+}
+
+#[test]
+fn content_search_handles_unicode_case() {
+    let (_temp, notes_dir, mut cmd) = setup();
+    write_note(&notes_dir, "grep", "# grep\n\nÜber alles\n");
+    cmd.args(["search", "-c", "über"]);
+    cmd.assert().success().stdout("grep:3: Über alles\n");
+}
+
+#[test]
+fn rm_deduplicates_targets_and_reports_partial_missing() {
+    let (_temp, notes_dir, mut cmd) = setup();
+    write_note(&notes_dir, "ls", "# ls\n");
+    cmd.args(["-y", "rm", "ls", "ls", "missing"]);
+    let output = cmd.output().expect("运行 gg");
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.matches("已删除笔记").count(), 1, "{stderr}");
+    assert!(stderr.contains("未找到命令 `missing`"), "{stderr}");
+    assert!(!notes_dir.join("ls.md").exists());
+}
+
+#[test]
+fn global_options_after_query_command_are_recognized() {
+    let (_temp, notes_dir, mut cmd) = setup();
+    write_note(&notes_dir, "ls", "# ls\n");
+    cmd.args(["ls", "--lang", "en"]);
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("# ls"))
+        .stderr(predicate::str::contains("Language configuration saved"));
+
+    let (_temp, notes_dir, mut cmd) = setup();
+    write_note(&notes_dir, "ls", "# ls\n");
+    cmd.args(["ls", "-y"]);
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains("# ls"));
+}
+
+#[test]
+fn usage_error_does_not_persist_language_or_editor() {
+    let temp = TempDir::new().expect("tempdir");
+    let mut cmd = command_for(&temp);
+    cmd.args(["--lang", "en", "--set-editor", "vim", "../bad"]);
+    cmd.assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("unsupported path characters"));
+    let config_path = temp.path().join("appdata").join("gg").join("config.toml");
+    assert!(!config_path.exists(), "用法错误前不应写入配置");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn stdout_write_failure_exits_with_runtime_error() {
+    use std::process::{Command as StdCommand, Stdio};
+    let temp = TempDir::new().expect("tempdir");
+    let notes_dir = temp.path().join("notes");
+    write_note(&notes_dir, "ls", "# ls\n");
+    let appdata = temp.path().join("appdata");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&appdata).expect("appdata");
+    fs::create_dir_all(&home).expect("home");
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full");
+    let output = StdCommand::new(assert_cmd::cargo::cargo_bin!("gg"))
+        .env("GG_CONFIG_DIR", &appdata)
+        .env("XDG_CONFIG_HOME", &appdata)
+        .env("HOME", &home)
+        .env("NO_COLOR", "1")
+        .env("GG_GLOW_BIN", "__missing_glow_binary__")
+        .env_remove("GG_NOTES_DIR")
+        .env_remove("GG_EDITOR")
+        .env_remove("VISUAL")
+        .env_remove("EDITOR")
+        .arg("--notes-dir")
+        .arg(&notes_dir)
+        .arg("ls")
+        .stdout(Stdio::from(full))
+        .output()
+        .expect("运行 gg");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("无法写入标准输出"), "{stderr}");
 }

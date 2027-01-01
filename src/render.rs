@@ -2,6 +2,7 @@
 
 use crate::i18n::Language;
 use crate::utils::debug_log;
+use crate::utils::eprintln_safe;
 use crate::utils::platform::{self, OpenTarget};
 use crate::utils::process::{Program, resolve_program};
 use crate::utils::syntax;
@@ -34,29 +35,23 @@ impl MarkdownRenderer {
     /// `command` 是笔记对应的命令名，浏览器模式下用于页面标题与书脊栏。
     pub fn render(&self, markdown: &str, target: OutputTarget, command: &str) -> Result<()> {
         match target {
-            OutputTarget::Terminal => {
-                self.render_to_terminal(markdown);
-                Ok(())
-            }
+            OutputTarget::Terminal => self.render_to_terminal(markdown),
             OutputTarget::Browser => self.render_to_browser(markdown, command),
         }
     }
 
-    /// 终端渲染失败时降级为原始 Markdown。
-    fn render_to_terminal(&self, markdown: &str) {
+    /// 终端渲染失败时降级为原始 Markdown；标准输出写失败时返回错误。
+    fn render_to_terminal(&self, markdown: &str) -> Result<()> {
         if let Err(err) = self.render_with_glow(markdown) {
-            eprintln!("{}", self.lang.glow_failed(&err.to_string()));
+            eprintln_safe!("{}", self.lang.glow_failed(&err.to_string()));
             let text = if markdown.ends_with('\n') {
                 markdown.to_string()
             } else {
                 format!("{markdown}\n")
             };
-            if let Err(err) =
-                crate::utils::output::write_text(io::stdout().lock(), &text, self.lang)
-            {
-                eprintln!("{err:#}");
-            }
+            crate::utils::output::write_text(io::stdout().lock(), &text, self.lang)?;
         }
+        Ok(())
     }
 
     fn render_to_browser(&self, markdown: &str, command: &str) -> Result<()> {
@@ -82,13 +77,15 @@ impl MarkdownRenderer {
             markdown.len(),
             path.display()
         );
-        platform::open_path(&path, OpenTarget::Browser, self.lang).map_err(|err| {
-            anyhow::anyhow!(
+        if let Err(err) = platform::open_path(&path, OpenTarget::Browser, self.lang) {
+            let _ = fs::remove_file(&path);
+            return Err(anyhow::anyhow!(
                 "{}",
                 self.lang
                     .browser_open_failed(&path.display().to_string(), &format!("{err:#}"))
-            )
-        })
+            ));
+        }
+        Ok(())
     }
 
     fn render_with_glow(&self, markdown: &str) -> Result<()> {
@@ -130,7 +127,7 @@ fn run_glow_via_stdin(program: &Program, markdown: &str, lang: Language) -> Resu
     if let Err(err) = &write_result {
         debug_log!("render::run_glow_via_stdin: 写入 stdin 失败: {err}");
     }
-    if status.success() {
+    if status.success() || exited_by_broken_pipe(&status) {
         return Ok(());
     }
     let detail = match write_result {
@@ -159,12 +156,22 @@ fn run_glow_via_file(program: &Program, markdown: &str, lang: Language) -> Resul
         .stderr(Stdio::inherit())
         .status()
         .with_context(|| lang.program_spawn_failed(&program.describe()))?;
-    anyhow::ensure!(
-        status.success(),
-        "{}",
-        lang.glow_file_exit_code(&status.to_string(), &shown)
-    );
-    Ok(())
+    if status.success() || exited_by_broken_pipe(&status) {
+        return Ok(());
+    }
+    bail!("{}", lang.glow_file_exit_code(&status.to_string(), &shown));
+}
+
+/// 下游管道提前关闭时 glow 会以 SIGPIPE / 141 退出，这属于正常结束。
+fn exited_by_broken_pipe(status: &std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if status.signal() == Some(13) {
+            return true;
+        }
+    }
+    status.code() == Some(141)
 }
 
 fn glow_bin() -> String {
@@ -212,12 +219,36 @@ fn prune_stale_render_files(dir: &Path, max_age: Duration) {
 
 const TEMPLATE: &str = include_str!("assets/note_template.html");
 
-/// 把 Markdown 与元信息填进模板；`{{body}}` 必须最后替换，避免二次展开。
+/// 把 Markdown 与元信息填进模板。单趟替换，替换结果不会被再次当作占位符展开。
 fn convert_md_to_html(markdown: &str, lang: Language, command: &str) -> String {
-    TEMPLATE
-        .replace("{{lang}}", lang.code())
-        .replace("{{command}}", &syntax::escape_html(command))
-        .replace("{{body}}", &markdown_to_html_body(markdown))
+    let command_html = syntax::escape_html(command);
+    let body = markdown_to_html_body(markdown);
+    fill_template(
+        TEMPLATE,
+        &[
+            ("{{lang}}", lang.code()),
+            ("{{command}}", command_html.as_str()),
+            ("{{body}}", body.as_str()),
+        ],
+    )
+}
+
+fn fill_template(template: &str, replacements: &[(&str, &str)]) -> String {
+    let mut output = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(index) = rest.find("{{") {
+        output.push_str(&rest[..index]);
+        let after = &rest[index..];
+        if let Some((key, value)) = replacements.iter().find(|(key, _)| after.starts_with(key)) {
+            output.push_str(value);
+            rest = &after[key.len()..];
+        } else {
+            output.push_str("{{");
+            rest = &after[2..];
+        }
+    }
+    output.push_str(rest);
+    output
 }
 
 fn markdown_to_html_body(markdown: &str) -> String {
@@ -229,11 +260,88 @@ fn markdown_to_html_body(markdown: &str) -> String {
         | Options::ENABLE_SMART_PUNCTUATION;
     // 原始 HTML 必须在代码块高亮之前降级为纯文本，否则会把可信的 `Event::Html` 也转义。
     let events: Vec<Event> = Parser::new_ext(markdown, options)
+        .map(sanitize_event)
         .map(escape_raw_html)
         .collect();
     let mut html_output = String::new();
     html::push_html(&mut html_output, highlight_code_blocks(events).into_iter());
     html_output
+}
+
+/// 过滤危险链接协议与标题自定义属性（AI 笔记属于不可信输入）。
+fn sanitize_event(event: Event<'_>) -> Event<'_> {
+    match event {
+        Event::Start(Tag::Link {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => Event::Start(Tag::Link {
+            link_type,
+            dest_url: sanitize_url(&dest_url).into(),
+            title,
+            id,
+        }),
+        Event::Start(Tag::Image {
+            link_type,
+            dest_url,
+            title,
+            id,
+        }) => {
+            let safe = sanitize_url(&dest_url);
+            Event::Start(Tag::Image {
+                link_type,
+                dest_url: if safe.is_empty() {
+                    "#".to_string()
+                } else {
+                    safe
+                }
+                .into(),
+                title,
+                id,
+            })
+        }
+        Event::Start(Tag::Heading {
+            level,
+            id,
+            classes,
+            attrs: _,
+        }) => Event::Start(Tag::Heading {
+            level,
+            id,
+            classes,
+            attrs: Vec::new(),
+        }),
+        other => other,
+    }
+}
+
+fn sanitize_url(url: &str) -> String {
+    let probe: String = url
+        .chars()
+        .filter(|ch| !ch.is_ascii_control() && !ch.is_ascii_whitespace())
+        .collect();
+    if let Some(colon) = probe.find(':') {
+        let scheme = &probe[..colon];
+        let is_scheme = scheme
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.'));
+        if is_scheme {
+            let scheme = scheme.to_ascii_lowercase();
+            let allowed = matches!(
+                scheme.as_str(),
+                "http" | "https" | "mailto" | "tel" | "ftp" | "ftps"
+            );
+            if !allowed {
+                return String::new();
+            }
+        }
+    }
+    url.to_string()
 }
 
 /// 把笔记里的原始 HTML 降级为纯文本（AI 笔记属于不可信输入）。
@@ -320,6 +428,47 @@ mod tests {
         let normal = convert_md_to_html("正文", Language::Zh, "systemctl");
         assert!(normal.contains("<title>systemctl · gg</title>"));
         assert!(normal.contains(r#"<div class="rail__cmd">systemctl</div>"#));
+    }
+
+    #[test]
+    fn dangerous_links_and_heading_attributes_are_sanitized() {
+        let html = render(
+            "# 标题 {#keep .cls onclick=\"alert(1)\"}\n\n\
+             [js](javascript:alert(1)) [ent](javascript&colon;alert(1)) [data](data:text/html,x) [ok](https://example.com) [rel](./x)\n\n\
+             ![img](javascript:alert(1))\n",
+        );
+        for bad in [
+            r#"href="javascript"#,
+            r#"href="data"#,
+            r#"src="javascript"#,
+            "onclick",
+        ] {
+            assert!(!html.contains(bad), "{bad} 未过滤:\n{html}");
+        }
+        assert!(html.contains(r#"href="https://example.com""#));
+        assert!(html.contains(r#"href="./x""#));
+        assert!(html.contains(r#"id="keep""#));
+    }
+
+    #[test]
+    fn template_placeholders_are_not_expanded_twice() {
+        let html = convert_md_to_html("正文", Language::Zh, "{{body}}");
+        assert!(html.contains("<title>{{body}} · gg</title>"));
+        assert!(html.contains(r#"<div class="rail__cmd">{{body}}</div>"#));
+        assert_eq!(html.matches("<p>正文</p>").count(), 1, "{html}");
+        let html = convert_md_to_html("正文", Language::Zh, "{{lang}}");
+        assert!(html.contains("<title>{{lang}} · gg</title>"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broken_pipe_glow_exit_is_treated_as_success() {
+        let program = Program {
+            bin: which::which("sh").expect("sh"),
+            args: Vec::new(),
+        };
+        run_glow_via_stdin(&program, "exit 141\n", Language::Zh).expect("141 应视为正常结束");
+        assert!(run_glow_via_stdin(&program, "exit 1\n", Language::Zh).is_err());
     }
 
     #[test]

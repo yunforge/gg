@@ -1,14 +1,28 @@
 //! 用户可见文案的唯一来源：中英文案成对声明，漏写一门语言会编译失败。
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// 界面语言。强类型而非 `String`：配置写错语言会在反序列化阶段报错。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
     #[default]
     Zh,
     En,
+}
+
+impl<'de> Deserialize<'de> for Language {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw).ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "unknown language `{raw}`, expected zh or en (or aliases like zh-cn/en-us)"
+            ))
+        })
+    }
 }
 
 impl Language {
@@ -76,6 +90,7 @@ impl Language {
         ai_progress(command: &str) => ("正在生成 `{command}` 的笔记", "Generating notes for `{command}`");
         ai_timeout(seconds: u64) => ("AI 在 {seconds} 秒内未返回，已终止进程（可调整 ai_timeout_seconds，设为 0 表示不限制）。", "AI did not return within {seconds}s and was terminated (tune ai_timeout_seconds; 0 disables the limit).");
         ai_tool_missing(tool: &str) => ("未找到 AI 命令行工具 `{tool}`，已跳过 AI 回退（可用 ai_provider 或 ai_command 配置）。", "AI command `{tool}` not found, skipped AI fallback (configure ai_provider or ai_command).");
+        ai_command_unusable(tool: &str, reason: &str) => ("AI 命令行工具 `{tool}` 不可用：{reason}（已跳过 AI 回退，可用 ai_provider 或 ai_command 配置）", "AI command `{tool}` is unusable: {reason} (skipped AI fallback; configure ai_provider or ai_command)");
         ask_generate_note() => ("可尝试生成该笔记。是否继续查询？", "Generate this note?");
         ai_cancelled() => ("已取消 AI 查询。", "AI query cancelled.");
         ask_save_note() => ("是否保存这份 AI 生成笔记到本地？", "Save the AI-generated note locally?");
@@ -133,6 +148,8 @@ impl Language {
         editor_exit_code(code: &str) => ("编辑器退出码 {code}", "editor exited with {code}");
         remove_needs_a_target() => ("需要指定至少一个要删除的命令名", "At least one command name to remove is required");
         search_keyword_empty() => ("搜索关键词不能为空（例如 `gg search grep`）", "Search keyword cannot be empty (e.g. `gg search grep`)");
+        notes_dir_empty() => ("笔记目录不能为空", "Notes directory cannot be empty");
+        note_command_has_control_chars() => ("命令名不能包含控制字符", "Command names cannot contain control characters");
         search_no_match_name(keyword: &str) => ("没有名称匹配 `{keyword}` 的笔记（可加 `-c` 搜索正文）", "No note name matches `{keyword}` (add `-c` to search note bodies)");
         search_no_match_content(keyword: &str) => ("笔记正文中没有匹配 `{keyword}` 的内容", "No note body matches `{keyword}`");
         help_print_failed() => ("无法输出帮助信息", "Failed to print help");
@@ -141,6 +158,8 @@ impl Language {
         program_not_found(name: &str) => ("未找到可执行文件 `{name}`，请确认已安装或改用绝对路径", "Executable `{name}` not found; install it or use an absolute path");
         command_line_split_failed(spec: &str) => ("无法解析可执行命令 `{spec}`，请检查引号是否配对", "Cannot parse executable command `{spec}`; check that quotes are balanced");
         ai_command_empty() => ("AI 命令行不能为空", "AI command line cannot be empty");
+        ai_command_prompt_as_program() => ("`{{prompt}}` 不能出现在可执行文件名中，请把可执行文件写在占位符之前", "`{{prompt}}` cannot appear in the executable name; put the executable before the placeholder");
+        ai_output_too_large(limit_mb: u64) => ("AI 输出过大（超过 {limit_mb} MiB 限制）", "AI output is too large (exceeds the {limit_mb} MiB limit)");
         ai_command_head_parse_failed(head: &str, placeholder: &str) => ("无法解析 `{head}`（`{placeholder}` 之前的命令）", "Cannot parse `{head}` (the command before `{placeholder}`)");
         ai_command_tail_parse_failed(tail: &str, placeholder: &str) => ("无法解析 `{tail}`（`{placeholder}` 之后的参数）", "Cannot parse `{tail}` (the arguments after `{placeholder}`)");
         ai_resolve_failed(spec: &str) => ("无法定位 AI 命令行工具（ai_command / ai_provider 的实际命令为 `{spec}`）", "Cannot locate the AI command-line tool (ai_command / ai_provider resolves to `{spec}`)");

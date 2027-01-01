@@ -55,7 +55,7 @@ pub fn open_path(path: &Path, target: OpenTarget, lang: Language) -> Result<()> 
     open_native(path, target, lang)
 }
 
-#[cfg(any(target_os = "windows", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn spawn_opener(
     command: &mut Command,
     path: &Path,
@@ -64,6 +64,24 @@ fn spawn_opener(
 ) -> Result<()> {
     match command.spawn() {
         Ok(_) => Ok(()),
+        Err(err) => Err(anyhow::Error::from(err)
+            .context(lang.opener_launch_failed(&target.label(lang), &path.display().to_string()))),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn status_opener(
+    command: &mut Command,
+    path: &Path,
+    target: OpenTarget,
+    lang: Language,
+) -> Result<()> {
+    match command.status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => bail!(
+            "{} ({status})",
+            lang.opener_launch_failed(&target.label(lang), &path.display().to_string())
+        ),
         Err(err) => Err(anyhow::Error::from(err)
             .context(lang.opener_launch_failed(&target.label(lang), &path.display().to_string()))),
     }
@@ -80,7 +98,10 @@ fn open_native(path: &Path, target: OpenTarget, lang: Language) -> Result<()> {
         OpenTarget::Editor => Command::new("notepad.exe"),
     };
     command.arg(path);
-    spawn_opener(&mut command, path, target, lang)
+    match target {
+        OpenTarget::Browser => status_opener(&mut command, path, target, lang),
+        OpenTarget::Editor => spawn_opener(&mut command, path, target, lang),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -90,39 +111,45 @@ fn open_native(path: &Path, target: OpenTarget, lang: Language) -> Result<()> {
         command.arg("-e");
     }
     command.arg(path);
-    spawn_opener(&mut command, path, target, lang)
+    status_opener(&mut command, path, target, lang)
 }
 
 #[cfg(target_os = "linux")]
 fn open_native(path: &Path, target: OpenTarget, lang: Language) -> Result<()> {
     // `gio` 需要显式子命令，其余候选直接吃路径。
-    let candidates: &[(&str, &[&str])] = match target {
+    // 启动器需要等待退出码判断是否成功；浏览器本体启动后常驻，不能阻塞等待。
+    let candidates: &[(&str, &[&str], bool)] = match target {
         OpenTarget::Browser => &[
-            ("xdg-open", &[]),
-            ("gio", &["open"]),
-            ("gnome-open", &[]),
-            ("kde-open", &[]),
-            ("firefox", &[]),
-            ("chromium", &[]),
-            ("google-chrome", &[]),
+            ("xdg-open", &[], true),
+            ("gio", &["open"], true),
+            ("gnome-open", &[], true),
+            ("kde-open", &[], true),
+            ("firefox", &[], false),
+            ("chromium", &[], false),
+            ("google-chrome", &[], false),
         ],
         OpenTarget::Editor => &[
-            ("xdg-open", &[]),
-            ("gio", &["open"]),
-            ("gnome-open", &[]),
-            ("kde-open", &[]),
+            ("xdg-open", &[], true),
+            ("gio", &["open"], true),
+            ("gnome-open", &[], true),
+            ("kde-open", &[], true),
         ],
     };
     let mut tried = Vec::new();
-    for (name, extra_args) in candidates {
+    for (name, extra_args, wait_for_exit) in candidates {
         let Ok(bin) = which::which(name) else {
             tried.push((*name).to_string());
             continue;
         };
         let mut command = Command::new(&bin);
         command.args(*extra_args).arg(path);
-        match command.spawn() {
-            Ok(_) => {
+        let result = if *wait_for_exit {
+            status_opener(&mut command, path, target, lang)
+        } else {
+            spawn_opener(&mut command, path, target, lang)
+        };
+        match result {
+            Ok(()) => {
                 debug_log!(
                     "platform::open_native: 已通过 `{name}` 打开 {}",
                     path.display()
@@ -130,8 +157,8 @@ fn open_native(path: &Path, target: OpenTarget, lang: Language) -> Result<()> {
                 return Ok(());
             }
             Err(err) => {
-                debug_log!("platform::open_native: `{name}` 启动失败: {err}");
-                tried.push(format!("{name}({err})"));
+                debug_log!("platform::open_native: `{name}` 打开失败: {err:#}");
+                tried.push(format!("{name}({err:#})"));
             }
         }
     }

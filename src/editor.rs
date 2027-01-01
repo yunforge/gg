@@ -2,6 +2,7 @@
 
 use crate::i18n::Language;
 use crate::utils::debug_log;
+use crate::utils::eprintln_safe;
 use crate::utils::platform::{self, OpenTarget};
 use crate::utils::process::{Program, resolve_program};
 use anyhow::{Context, Result, bail};
@@ -48,7 +49,7 @@ impl SystemEditor {
                     } else {
                         self.lang.env_editor_missing(spec)
                     };
-                    eprintln!("{message}");
+                    eprintln_safe!("{message}");
                     debug_log!("editor::open: `{spec}` 无法定位: {err:#}");
                 }
                 Err(EditorFailure::RunFailed(err)) => {
@@ -107,7 +108,6 @@ fn open_with_system_default(path: &Path, lang: Language) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         use std::io::IsTerminal;
-        use std::process::Command;
 
         // 终端编辑器需要真正的终端，否则会阻塞在读输入上。
         if !std::io::stdin().is_terminal() {
@@ -115,19 +115,16 @@ fn open_with_system_default(path: &Path, lang: Language) -> Result<()> {
                 .map_err(|err| err.context(lang.terminal_editor_needs_terminal()));
         }
         for editor in ["nvim", "vim", "vi", "hx", "helix", "nano"] {
-            if which::which(editor).is_err() {
-                continue;
-            }
-            match Command::new(editor).arg(path).status() {
-                Ok(status) if status.success() => {
+            match try_editor(editor, path, lang) {
+                Ok(()) => {
                     debug_log!("editor::open_with_system_default: 已用 `{editor}` 打开");
                     return Ok(());
                 }
-                Ok(status) => {
-                    debug_log!("editor::open_with_system_default: `{editor}` 退出码 {status}");
+                Err(EditorFailure::NotInstalled(err)) => {
+                    debug_log!("editor::open_with_system_default: 未找到 `{editor}`: {err:#}");
                 }
-                Err(err) => {
-                    debug_log!("editor::open_with_system_default: `{editor}` 启动失败: {err}");
+                Err(EditorFailure::RunFailed(err)) => {
+                    return Err(err).context(lang.editor_launch_failed(editor));
                 }
             }
         }

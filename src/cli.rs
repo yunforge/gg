@@ -1,5 +1,6 @@
 use crate::i18n::Language;
 use clap::{Command, Parser, Subcommand};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 #[derive(Debug, Parser)]
@@ -93,6 +94,121 @@ impl Cli {
             action,
         }
     }
+}
+
+/// clap 会把外部子命令之后的参数全部当作查询内容，导致 `gg ls -b` 之类的
+/// 全局选项失效。这里把外部命令后的已知全局选项移到命令之前。
+pub fn normalize_args(args: Vec<OsString>) -> Vec<OsString> {
+    let mut index = 1;
+    while index < args.len() {
+        let Some(arg) = args[index].to_str() else {
+            break;
+        };
+        if arg == "--" {
+            return args;
+        }
+        if is_global_value_option(arg) {
+            if index + 1 < args.len() && args[index + 1].to_str() != Some("--") {
+                index += 2;
+                continue;
+            }
+            return args;
+        }
+        if is_global_value_option_inline(arg) || is_global_flag(arg) {
+            index += 1;
+            continue;
+        }
+        if arg.starts_with('-') && arg != "-" {
+            return args;
+        }
+        break;
+    }
+    if index >= args.len() {
+        return args;
+    }
+    let Some(candidate) = args[index].to_str() else {
+        return args;
+    };
+    if matches!(candidate, "list" | "rm" | "show" | "search" | "help") {
+        return args;
+    }
+
+    let mut moved = Vec::new();
+    let mut remaining = Vec::new();
+    let mut cursor = index + 1;
+    let mut positional_only = false;
+    while cursor < args.len() {
+        if positional_only {
+            remaining.push(args[cursor].clone());
+            cursor += 1;
+            continue;
+        }
+        let Some(arg) = args[cursor].to_str() else {
+            remaining.push(args[cursor].clone());
+            cursor += 1;
+            continue;
+        };
+        if arg == "--" {
+            positional_only = true;
+            remaining.push(args[cursor].clone());
+            cursor += 1;
+            continue;
+        }
+        if is_global_flag(arg) || is_global_value_option_inline(arg) {
+            moved.push(args[cursor].clone());
+            cursor += 1;
+            continue;
+        }
+        if is_global_value_option(arg) {
+            if cursor + 1 < args.len() && args[cursor + 1].to_str() != Some("--") {
+                moved.push(args[cursor].clone());
+                moved.push(args[cursor + 1].clone());
+                cursor += 2;
+            } else {
+                remaining.push(args[cursor].clone());
+                cursor += 1;
+            }
+            continue;
+        }
+        remaining.push(args[cursor].clone());
+        cursor += 1;
+    }
+    if moved.is_empty() {
+        return args;
+    }
+    let mut result = Vec::with_capacity(args.len());
+    result.extend(args[..index].iter().cloned());
+    result.extend(moved);
+    result.push(args[index].clone());
+    result.extend(remaining);
+    result
+}
+
+fn is_global_value_option(arg: &str) -> bool {
+    matches!(arg, "--notes-dir" | "--set-editor" | "--lang")
+}
+
+fn is_global_value_option_inline(arg: &str) -> bool {
+    ["--notes-dir=", "--set-editor=", "--lang="]
+        .iter()
+        .any(|prefix| arg.starts_with(prefix))
+}
+
+fn is_global_flag(arg: &str) -> bool {
+    if matches!(
+        arg,
+        "--browser" | "--edit" | "--yes" | "--help" | "--version"
+    ) {
+        return true;
+    }
+    let Some(shorts) = arg.strip_prefix('-') else {
+        return false;
+    };
+    !shorts.is_empty()
+        && !shorts.starts_with('-')
+        && shorts
+            .chars()
+            .all(|ch| matches!(ch, 'b' | 'e' | 'y' | 'h' | 'V'))
 }
 
 /// 本地化的分组标题；clap 要求 `&'static str`，故一次性泄漏几个短字符串。
@@ -197,4 +313,46 @@ pub fn command(lang: Language) -> Command {
         });
     }
     cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn normalize(args: &[&str]) -> Vec<String> {
+        normalize_args(args.iter().map(OsString::from).collect())
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn moves_global_options_after_external_command() {
+        assert_eq!(normalize(&["gg", "ls", "-b"]), ["gg", "-b", "ls"]);
+        assert_eq!(
+            normalize(&["gg", "foo", "-y", "--lang", "en"]),
+            ["gg", "-y", "--lang", "en", "foo"]
+        );
+        assert_eq!(
+            normalize(&["gg", "--lang", "zh", "foo", "--browser"]),
+            ["gg", "--lang", "zh", "--browser", "foo"]
+        );
+        assert_eq!(
+            normalize(&["gg", "foo", "--lang=en"]),
+            ["gg", "--lang=en", "foo"]
+        );
+        assert_eq!(normalize(&["gg", "list", "-b"]), ["gg", "list", "-b"]);
+        assert_eq!(
+            normalize(&["gg", "foo", "--", "-b"]),
+            ["gg", "foo", "--", "-b"]
+        );
+        assert_eq!(
+            normalize(&["gg", "--", "foo", "-b"]),
+            ["gg", "--", "foo", "-b"]
+        );
+        assert_eq!(
+            normalize(&["gg", "foo", "--unknown"]),
+            ["gg", "foo", "--unknown"]
+        );
+    }
 }

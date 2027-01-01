@@ -11,10 +11,17 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// 等待子进程退出，超时则杀死并回收；`Ok(None)` 表示已超时。
 pub fn wait_with_timeout(child: &mut Child, timeout: Duration) -> io::Result<Option<ExitStatus>> {
-    let deadline = Instant::now() + timeout;
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return child.wait().map(Some);
+    };
     loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(Some(status));
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(Some(status)),
+            Ok(None) => {}
+            Err(err) => {
+                terminate(child);
+                return Err(err);
+            }
         }
         if Instant::now() >= deadline {
             terminate(child);
@@ -164,10 +171,13 @@ fn resolve_by_longest_prefix(tokens: &[String]) -> Option<Program> {
 }
 
 fn expand_tilde(spec: &str) -> PathBuf {
-    if let Some(rest) = spec.strip_prefix("~/")
-        && let Some(home) = dirs::home_dir()
-    {
-        return home.join(rest);
+    if let Some(home) = dirs::home_dir() {
+        if spec == "~" {
+            return home;
+        }
+        if let Some(rest) = spec.strip_prefix("~/").or_else(|| spec.strip_prefix("~\\")) {
+            return home.join(rest);
+        }
     }
     PathBuf::from(spec)
 }
@@ -214,6 +224,23 @@ mod tests {
             let sh = resolve_program("sh", Language::Zh).expect("解析 sh");
             assert!(sh.bin.is_absolute() && sh.args.is_empty());
         }
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(expand_tilde("~"), home);
+            assert_eq!(expand_tilde("~/x"), home.join("x"));
+            assert_eq!(expand_tilde("~\\x"), home.join("x"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_with_timeout_accepts_huge_timeout() {
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("exit 0")
+            .spawn()
+            .expect("启动 sh");
+        let status = wait_with_timeout(&mut child, Duration::MAX).expect("等待");
+        assert!(status.is_some_and(|status| status.success()));
     }
 
     #[cfg(unix)]

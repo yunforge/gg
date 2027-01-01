@@ -251,6 +251,7 @@ dependencies = [
  "tempfile",
  "terminal_size",
  "toml",
+ "unicode-width",
  "which",
 ]
 

@@ -1,3 +1,4 @@
+use crate::error;
 use crate::i18n::Language;
 use crate::utils::atomic;
 use anyhow::{Context, Result};
@@ -82,12 +83,14 @@ impl AppConfig {
         let Ok(path) = config_path(lang) else {
             return Ok(Self::default());
         };
-        if !path.exists() {
-            return Ok(Self::default());
+        match fs::read_to_string(&path) {
+            Ok(raw) => toml::from_str(&raw)
+                .with_context(|| lang.config_parse_failed(&path.display().to_string())),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => {
+                Err(err).with_context(|| lang.config_read_failed(&path.display().to_string()))
+            }
         }
-        let raw = fs::read_to_string(&path)
-            .with_context(|| lang.config_read_failed(&path.display().to_string()))?;
-        toml::from_str(&raw).with_context(|| lang.config_parse_failed(&path.display().to_string()))
     }
 
     pub fn save(&self, lang: Language) -> Result<()> {
@@ -150,7 +153,7 @@ impl AppConfig {
 
 /// 在 clap 解析之前探测界面语言：命令行 `--lang` > 配置里的 `language` > 中文。
 pub fn peek_language() -> Language {
-    if let Some(lang) = language_from_args(env::args().skip(1)) {
+    if let Some(lang) = language_from_args(env::args_os().skip(1)) {
         return lang;
     }
     #[derive(Deserialize)]
@@ -165,16 +168,23 @@ pub fn peek_language() -> Language {
         .unwrap_or_default()
 }
 
-/// 从命令行参数里找 `--lang <值>` / `--lang=<值>`。
-fn language_from_args(args: impl IntoIterator<Item = String>) -> Option<Language> {
+/// 从命令行参数里找 `--lang <值>` / `--lang=<值>`；非 UTF-8 参数直接跳过。
+fn language_from_args(
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+) -> Option<Language> {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        let Some(arg) = arg.as_ref().to_str() else {
+            continue;
+        };
         if let Some(value) = arg.strip_prefix("--lang=")
             && let Some(lang) = Language::parse(value)
         {
             return Some(lang);
         } else if arg == "--lang"
-            && let Some(value) = args.next()
+            && let Some(value) = args
+                .next()
+                .and_then(|value| value.as_ref().to_str().map(str::to_string))
             && let Some(lang) = Language::parse(&value)
         {
             return Some(lang);
@@ -202,11 +212,18 @@ pub fn prompt_path(lang: Language) -> Result<PathBuf> {
     Ok(app_dir(lang)?.join("AGENTS.md"))
 }
 
+fn non_blank(value: &std::ffi::OsStr) -> bool {
+    !value.is_empty() && value.to_str().is_none_or(|text| !text.trim().is_empty())
+}
+
 pub fn resolve_notes_dir(cli_override: Option<PathBuf>, lang: Language) -> Result<PathBuf> {
     if let Some(path) = cli_override {
+        if !non_blank(path.as_os_str()) {
+            return Err(error::usage(lang.notes_dir_empty()));
+        }
         return Ok(path);
     }
-    if let Some(path) = env::var_os("GG_NOTES_DIR") {
+    if let Some(path) = env::var_os("GG_NOTES_DIR").filter(|value| non_blank(value)) {
         return Ok(PathBuf::from(path));
     }
     Ok(system_config_dir()
@@ -227,6 +244,8 @@ fn system_config_dir() -> Option<PathBuf> {
         .or_else(|| {
             if cfg!(windows) {
                 absolute(env::var_os("APPDATA"))
+            } else if cfg!(target_os = "macos") {
+                absolute(env::var_os("HOME")).map(|home| home.join("Library/Application Support"))
             } else {
                 absolute(env::var_os("XDG_CONFIG_HOME"))
                     .or_else(|| absolute(env::var_os("HOME")).map(|home| home.join(".config")))
@@ -325,5 +344,14 @@ mod tests {
             None
         );
         assert_eq!(language_from_args(["--lang=jp".to_string()]), None);
+    }
+
+    #[test]
+    fn config_accepts_language_aliases_and_rejects_empty_notes_dir() {
+        let cfg: AppConfig = toml::from_str("language = \"zh-cn\"\n").expect("别名应合法");
+        assert_eq!(cfg.language(), Language::Zh);
+        let err = resolve_notes_dir(Some(PathBuf::from("   ")), Language::Zh).expect_err("空目录");
+        assert!(format!("{err:#}").contains("笔记目录不能为空"));
+        assert!(resolve_notes_dir(Some(PathBuf::from("/tmp/notes")), Language::Zh).is_ok());
     }
 }

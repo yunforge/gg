@@ -26,7 +26,8 @@ impl ConsolePrompter {
             stderr.flush()?;
             let mut input = String::new();
             if io::stdin().read_line(&mut input)? == 0 {
-                return Ok(default_yes);
+                // Ctrl-D / EOF 视为否定，不能把默认「是」当作确认。
+                return Ok(false);
             }
             match input.trim().to_ascii_lowercase().as_str() {
                 "" => return Ok(default_yes),
@@ -47,7 +48,7 @@ impl ConsolePrompter {
             let read = io::stdin().read_line(&mut input)?;
             let answer = input.trim();
             if read == 0 || answer.is_empty() {
-                return Ok(options[0].to_string());
+                return Ok(options.first().copied().unwrap_or("").to_string());
             }
             if let Ok(number) = answer.parse::<usize>()
                 && (1..=options.len()).contains(&number)

@@ -18,25 +18,84 @@ const RESERVED_DEVICE_NAMES: &[&str] = &[
     "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
-/// 校验命令名；失败属于用法错误（退出码 2）。
-pub fn validate_command_name(command: &str, lang: Language) -> Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NameProblem {
+    Empty,
+    Whitespace,
+    ControlChars,
+    PathChars,
+    Reserved,
+}
+
+fn name_problem(command: &str) -> Option<NameProblem> {
     if command.is_empty() {
-        return Err(error::usage(lang.note_command_empty()));
+        return Some(NameProblem::Empty);
     }
     if command.chars().any(char::is_whitespace) {
-        return Err(error::usage(lang.note_command_has_whitespace()));
+        return Some(NameProblem::Whitespace);
+    }
+    if command.chars().any(char::is_control) {
+        return Some(NameProblem::ControlChars);
     }
     if command.chars().any(|c| INVALID_NAME_CHARS.contains(&c)) {
-        return Err(error::usage(lang.note_command_has_path_chars()));
+        return Some(NameProblem::PathChars);
     }
     let stem = command.split('.').next().unwrap_or(command);
     if RESERVED_DEVICE_NAMES
         .iter()
         .any(|name| stem.eq_ignore_ascii_case(name))
     {
-        return Err(error::usage(lang.note_command_is_reserved(command)));
+        return Some(NameProblem::Reserved);
     }
-    Ok(())
+    None
+}
+
+/// 校验命令名；失败属于用法错误（退出码 2）。
+pub fn validate_command_name(command: &str, lang: Language) -> Result<()> {
+    match name_problem(command) {
+        None => Ok(()),
+        Some(NameProblem::Empty) => Err(error::usage(lang.note_command_empty())),
+        Some(NameProblem::Whitespace) => Err(error::usage(lang.note_command_has_whitespace())),
+        Some(NameProblem::ControlChars) => Err(error::usage(lang.note_command_has_control_chars())),
+        Some(NameProblem::PathChars) => Err(error::usage(lang.note_command_has_path_chars())),
+        Some(NameProblem::Reserved) => Err(error::usage(lang.note_command_is_reserved(command))),
+    }
+}
+
+/// 解析已有笔记的实际路径：优先小写 `.md`，其次接受 `.MD` 等大小写变体。
+/// 这样在大小写敏感文件系统上，`gg list` 列出的条目都能被查询与删除。
+pub fn resolve_note_path(notes_dir: &Path, command: &str) -> Option<PathBuf> {
+    let exact = note_path(notes_dir, command);
+    if exact.is_file() {
+        return Some(exact);
+    }
+    let entries = fs::read_dir(notes_dir).ok()?;
+    let mut fallback = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if stem != command {
+            continue;
+        }
+        let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+            continue;
+        };
+        if !ext.eq_ignore_ascii_case("md") {
+            continue;
+        }
+        if ext == "md" {
+            return Some(path);
+        }
+        if fallback.is_none() {
+            fallback = Some(path);
+        }
+    }
+    fallback
 }
 
 /// [`ensure_note_file`] 的结果。
@@ -87,11 +146,10 @@ impl ContentMatch {
 }
 
 pub fn read_note(notes_dir: &Path, command: &str, lang: Language) -> Result<Option<String>> {
-    let path = note_path(notes_dir, command);
     // 同名目录不是笔记：按「没有笔记」处理。
-    if !path.is_file() {
+    let Some(path) = resolve_note_path(notes_dir, command) else {
         return Ok(None);
-    }
+    };
     fs::read_to_string(&path)
         .map(Some)
         .with_context(|| lang.note_read_failed(&path.display().to_string()))
@@ -120,16 +178,28 @@ pub fn write_note(
 pub fn ensure_note_file(notes_dir: &Path, command: &str, lang: Language) -> Result<EnsuredNote> {
     fs::create_dir_all(notes_dir)
         .with_context(|| lang.notes_dir_create_failed(&notes_dir.display().to_string()))?;
+    if let Some(path) = resolve_note_path(notes_dir, command) {
+        return Ok(EnsuredNote {
+            path,
+            created: false,
+        });
+    }
     let path = note_path(notes_dir, command);
     let target = path.display().to_string();
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(&path) {
         Ok(file) => {
             drop(file);
-            set_private_permissions(&path).with_context(|| lang.note_create_failed(&target))?;
+            if let Err(err) = set_private_permissions(&path) {
+                let _ = fs::remove_file(&path);
+                return Err(err).with_context(|| lang.note_create_failed(&target));
+            }
             Ok(EnsuredNote {
                 path,
                 created: true,
@@ -161,14 +231,24 @@ fn set_private_permissions(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// 删除笔记文件；返回 `false` 表示该命令本来就没有笔记。
-pub fn remove_note(notes_dir: &Path, command: &str, lang: Language) -> Result<bool> {
-    let path = note_path(notes_dir, command);
+/// 删除已经定位到的笔记文件；返回 `false` 表示文件已不存在。
+pub fn remove_note_file(path: &Path, lang: Language) -> Result<bool> {
     if !path.is_file() {
         return Ok(false);
     }
-    fs::remove_file(&path).with_context(|| lang.note_remove_failed(&path.display().to_string()))?;
-    Ok(true)
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err).with_context(|| lang.note_remove_failed(&path.display().to_string())),
+    }
+}
+
+/// 删除笔记文件；返回 `false` 表示该命令本来就没有笔记。
+pub fn remove_note(notes_dir: &Path, command: &str, lang: Language) -> Result<bool> {
+    let Some(path) = resolve_note_path(notes_dir, command) else {
+        return Ok(false);
+    };
+    remove_note_file(&path, lang)
 }
 
 /// 列出笔记命令，同时返回无法读取而被跳过的条目。
@@ -194,6 +274,23 @@ pub fn scan_commands(notes_dir: &Path, lang: Language) -> Result<Found<String>> 
         let path = entry.path();
         match entry.file_type() {
             Ok(file_type) if file_type.is_file() => {}
+            Ok(file_type) if file_type.is_symlink() => match fs::metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => {
+                    skipped.push(Skipped {
+                        path,
+                        reason: "symlink does not point to a regular file".to_string(),
+                    });
+                    continue;
+                }
+                Err(err) => {
+                    skipped.push(Skipped {
+                        path,
+                        reason: format!("broken symlink: {err}"),
+                    });
+                    continue;
+                }
+            },
             Ok(_) => continue,
             Err(err) => {
                 skipped.push(Skipped {
@@ -203,7 +300,14 @@ pub fn scan_commands(notes_dir: &Path, lang: Language) -> Result<Found<String>> 
                 continue;
             }
         }
-        let Some(ext) = path.extension().and_then(|ext| ext.to_str()) else {
+        let Some(ext_os) = path.extension() else {
+            continue;
+        };
+        let Some(ext) = ext_os.to_str() else {
+            skipped.push(Skipped {
+                path,
+                reason: "file extension is not valid UTF-8".to_string(),
+            });
             continue;
         };
         if !ext.eq_ignore_ascii_case("md") {
@@ -216,9 +320,17 @@ pub fn scan_commands(notes_dir: &Path, lang: Language) -> Result<Found<String>> 
             });
             continue;
         };
+        if name_problem(stem).is_some() {
+            skipped.push(Skipped {
+                path,
+                reason: "file name is not a valid command name".to_string(),
+            });
+            continue;
+        }
         commands.push(stem.to_string());
     }
     commands.sort();
+    commands.dedup();
     Ok(Found {
         items: commands,
         skipped,
@@ -230,12 +342,12 @@ pub fn search_commands_by_name(
     keyword: &str,
     lang: Language,
 ) -> Result<Found<String>> {
-    let keyword = keyword.to_ascii_lowercase();
+    let keyword = keyword.to_lowercase();
     let found = scan_commands(notes_dir, lang)?;
     let items: Vec<String> = found
         .items
         .into_iter()
-        .filter(|command| command.to_ascii_lowercase().contains(&keyword))
+        .filter(|command| command.to_lowercase().contains(&keyword))
         .collect();
     Ok(Found {
         items,
@@ -249,7 +361,7 @@ pub fn search_notes_by_content(
     keyword: &str,
     lang: Language,
 ) -> Result<Found<ContentMatch>> {
-    let needle = keyword.to_ascii_lowercase();
+    let needle = keyword.to_lowercase();
     if needle.is_empty() {
         return Ok(Found::none());
     }
@@ -269,7 +381,7 @@ pub fn search_notes_by_content(
             }
         };
         for (index, line) in content.lines().enumerate() {
-            if line.to_ascii_lowercase().contains(&needle) {
+            if line.to_lowercase().contains(&needle) {
                 items.push(ContentMatch {
                     command: command.clone(),
                     line_number: index + 1,
@@ -281,12 +393,18 @@ pub fn search_notes_by_content(
     Ok(Found { items, skipped })
 }
 
+/// 低于该相似度的候选不进入「推荐」，避免把完全无关的命令列出来。
+const MIN_SUGGESTION_SCORE: f64 = 0.3;
+
 pub fn suggest_commands(query: &str, commands: &[String], limit: usize) -> Vec<String> {
-    let query = query.to_ascii_lowercase();
+    let query = query.to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
     let mut scored: Vec<(f64, &String)> = commands
         .iter()
         .map(|command| {
-            let candidate = command.to_ascii_lowercase();
+            let candidate = command.to_lowercase();
             let mut score = if candidate.contains(&query) {
                 2.0
             } else {
@@ -303,14 +421,14 @@ pub fn suggest_commands(query: &str, commands: &[String], limit: usize) -> Vec<S
     });
     scored
         .into_iter()
-        .filter(|(score, _)| *score > 0.0)
+        .filter(|(score, _)| *score >= MIN_SUGGESTION_SCORE)
         .take(limit)
         .map(|(_, command)| command.clone())
         .collect()
 }
 
 fn normalized_similarity(candidate: &str, query: &str) -> f64 {
-    let max_len = candidate.len().max(query.len()) as f64;
+    let max_len = candidate.chars().count().max(query.chars().count()) as f64;
     if max_len == 0.0 {
         return 0.0;
     }
@@ -399,5 +517,41 @@ mod tests {
             suggest_commands("lss", &commands, 3),
             vec!["ls", "less", "lsof"]
         );
+        assert!(suggest_commands("", &commands, 3).is_empty());
+        assert!(suggest_commands("zzzzzz", &commands, 3).is_empty());
+    }
+
+    #[test]
+    fn resolves_uppercase_md_and_skips_invalid_names() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        fs::write(temp.path().join("foo.MD"), "# foo\n").expect("写大写扩展名");
+        assert_eq!(
+            read_note(temp.path(), "foo", Language::Zh).expect("读取"),
+            Some("# foo\n".to_string())
+        );
+        let ensured = ensure_note_file(temp.path(), "foo", Language::Zh).expect("已有");
+        assert!(!ensured.created);
+        assert_eq!(ensured.path, temp.path().join("foo.MD"));
+        assert!(remove_note(temp.path(), "foo", Language::Zh).expect("删除"));
+        assert!(!temp.path().join("foo.MD").exists());
+
+        fs::write(temp.path().join("bad name.md"), "# bad\n").expect("写非法名称");
+        let found = scan_commands(temp.path(), Language::Zh).expect("扫描");
+        assert!(found.items.is_empty());
+        assert_eq!(found.skipped.len(), 1);
+        assert_eq!(found.skipped[0].path, temp.path().join("bad name.md"));
+    }
+
+    #[test]
+    fn search_and_suggestions_handle_unicode_case() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        write_note(temp.path(), "grep", "# grep\n\nÜber alles\n", Language::Zh).expect("写");
+        let hits: Vec<String> = search_notes_by_content(temp.path(), "über", Language::Zh)
+            .expect("搜索")
+            .items
+            .iter()
+            .map(ContentMatch::render)
+            .collect();
+        assert_eq!(hits, vec!["grep:3: Über alles"]);
     }
 }

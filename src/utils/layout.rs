@@ -1,5 +1,7 @@
 //! 终端列布局：列内纵向填充，对齐 `ls`。
 
+use unicode_width::UnicodeWidthStr;
+
 const COLUMN_GAP: usize = 2;
 
 /// 把条目排成多列文本（每行以 `\n` 结尾，无行尾空格）；`items` 应已排序。
@@ -63,7 +65,7 @@ fn total_width(widths: &[usize]) -> usize {
 }
 
 fn display_width(text: &str) -> usize {
-    text.chars().count()
+    text.width()
 }
 
 #[cfg(test)]
@@ -95,5 +97,9 @@ mod tests {
         for line in format_columns(&items(&["aa", "bb", "cc", "dd", "ee"]), 8).lines() {
             assert_eq!(line, line.trim_end());
         }
+        assert_eq!(
+            format_columns(&items(&["ls", "中文", "grep", "git"]), 12),
+            "ls    grep\n中文  git\n"
+        );
     }
 }
