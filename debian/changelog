@@ -1,6 +1,0 @@
-gg-note (0.2.1-1) unstable; urgency=medium
-
-  * Initial Debian packaging.
-  * Add deb package build to the release workflow.
-
- -- yunforge <meng.w1016@outlook.com>  Fri, 01 Jan 2027 21:22:58 +0800
