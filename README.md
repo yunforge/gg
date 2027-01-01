@@ -9,6 +9,8 @@
 把 Linux 命令笔记按 Markdown 存在本地目录，用 `gg <命令>` 直接在终端渲染；
 查不到时可以交给 AI 生成一份并保存。
 
+![gg 演示](docs/assets/demo.gif)
+
 ## 功能特点
 
 | 功能 | 说明 |

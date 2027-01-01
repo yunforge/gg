@@ -10,6 +10,8 @@ Store your Linux command notes as Markdown files in a local directory and render
 them right in the terminal with `gg <command>`. When a note is missing, you can
 have an AI generate one and save it for you.
 
+![gg demo](docs/assets/demo.gif)
+
 ## Features
 
 | Feature | Description |
