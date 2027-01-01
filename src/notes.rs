@@ -254,12 +254,22 @@ pub fn remove_note_file(path: &Path, lang: Language) -> Result<bool> {
     }
 }
 
-/// 列出笔记命令，同时返回无法读取而被跳过的条目。
-pub fn scan_commands(notes_dir: &Path, lang: Language) -> Result<Found<String>> {
+/// 扫描得到的笔记条目：命令名与其实际文件路径。
+struct NoteEntry {
+    command: String,
+    path: PathBuf,
+}
+
+fn is_lowercase_md(path: &Path) -> bool {
+    path.extension().and_then(|ext| ext.to_str()) == Some("md")
+}
+
+/// 单次目录扫描，列出笔记命令及其文件路径，避免调用方再按命令名逐个解析路径。
+fn scan_note_entries(notes_dir: &Path, lang: Language) -> Result<Found<NoteEntry>> {
     if !notes_dir.exists() {
         return Ok(Found::none());
     }
-    let mut commands = Vec::new();
+    let mut entries_out = Vec::new();
     let mut skipped = Vec::new();
     let entries = fs::read_dir(notes_dir)
         .with_context(|| lang.notes_dir_read_failed(&notes_dir.display().to_string()))?;
@@ -330,13 +340,31 @@ pub fn scan_commands(notes_dir: &Path, lang: Language) -> Result<Found<String>> 
             });
             continue;
         }
-        commands.push(stem.to_string());
+        entries_out.push(NoteEntry {
+            command: stem.to_string(),
+            path,
+        });
     }
-    commands.sort();
-    commands.dedup();
+    // 同名命令只保留一条，优先小写 `.md`，与 resolve_note_paths 的选择一致。
+    entries_out.sort_by(|a, b| {
+        a.command
+            .cmp(&b.command)
+            .then_with(|| is_lowercase_md(&b.path).cmp(&is_lowercase_md(&a.path)))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    entries_out.dedup_by(|a, b| a.command == b.command);
     Ok(Found {
-        items: commands,
+        items: entries_out,
         skipped,
+    })
+}
+
+/// 列出笔记命令，同时返回无法读取而被跳过的条目。
+pub fn scan_commands(notes_dir: &Path, lang: Language) -> Result<Found<String>> {
+    let found = scan_note_entries(notes_dir, lang)?;
+    Ok(Found {
+        items: found.items.into_iter().map(|entry| entry.command).collect(),
+        skipped: found.skipped,
     })
 }
 
@@ -368,16 +396,17 @@ pub fn search_notes_by_content(
     if needle.is_empty() {
         return Ok(Found::none());
     }
-    let found = scan_commands(notes_dir, lang)?;
+    let found = scan_note_entries(notes_dir, lang)?;
     let mut skipped = found.skipped;
     let mut items = Vec::new();
-    for command in found.items {
-        let content = match read_note(notes_dir, &command, lang) {
-            Ok(Some(content)) => content,
-            Ok(None) => continue,
+    for entry in found.items {
+        let content = match fs::read_to_string(&entry.path)
+            .with_context(|| lang.note_read_failed(&entry.path.display().to_string()))
+        {
+            Ok(content) => content,
             Err(err) => {
                 skipped.push(Skipped {
-                    path: note_path(notes_dir, &command),
+                    path: entry.path,
                     reason: format!("{err:#}"),
                 });
                 continue;
@@ -386,7 +415,7 @@ pub fn search_notes_by_content(
         for (index, line) in content.lines().enumerate() {
             if line.to_lowercase().contains(&needle) {
                 items.push(ContentMatch {
-                    command: command.clone(),
+                    command: entry.command.clone(),
                     line_number: index + 1,
                     line: line.to_string(),
                 });
