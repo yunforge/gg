@@ -1,0 +1,24 @@
+Source: gg-note
+Section: utils
+Priority: optional
+Maintainer: yunforge <meng.w1016@outlook.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ cargo,
+ rustc,
+Rules-Requires-Root: no
+Standards-Version: 4.7.0
+Homepage: https://github.com/yunforge/gg
+Vcs-Git: https://github.com/yunforge/gg.git
+Vcs-Browser: https://github.com/yunforge/gg
+
+Package: gg-note
+Architecture: any
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: 像 man 一样查询你自己的命令笔记
+ gg-note（命令名为 gg）让你以 man 手册的方式查询、浏览自己整理的
+ 命令笔记，支持 Markdown 渲染、全文搜索与 AI 生成笔记。
+ .
+ Query your own command notes like man. gg-note (command: gg) lets you
+ look up your own command notes as man pages, with Markdown rendering,
+ full-text search and AI-generated notes.

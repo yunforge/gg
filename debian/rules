@@ -1,0 +1,23 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+# 不用 --buildsystem cargo：dh-cargo 在非 Debian 构建环境（如 GitHub Actions
+# 的 Ubuntu runner）依赖较多，手动构建更直观且行为可预期。
+%:
+	dh $@
+
+override_dh_auto_configure:
+	# cargo 项目没有 configure 步骤，跳过默认探测，避免 debhelper 误判。
+
+override_dh_auto_build:
+	cargo build --locked --release
+
+override_dh_auto_test:
+	cargo test --locked --all-targets
+
+override_dh_auto_install:
+	# 安装由 debian/install 完成，跳过默认的 make install。
+
+override_dh_auto_clean:
+	cargo clean

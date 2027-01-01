@@ -103,9 +103,49 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  deb:
+    name: 构建 .deb 包
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: 校验标签与 Cargo.toml 版本一致
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 '^version' Cargo.toml | tr -d '\r' | cut -d'"' -f2)"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::标签 $TAG 与 Cargo.toml 中的版本 v$VERSION 不一致"
+            exit 1
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: 安装 debhelper
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y debhelper
+      # -d 跳过 Build-Depends 检查：cargo/rustc 由 rustup 提供，非 apt 包
+      - name: 构建 .deb
+        run: dpkg-buildpackage -us -uc -b -d
+      - name: 收集产物
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp ../gg-note_*.deb dist/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gg-deb
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: 创建 GitHub Release
-    needs: [test, build]
+    needs: [test, build, deb]
     runs-on: ubuntu-latest
     permissions:
       contents: write
