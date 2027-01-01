@@ -1,0 +1,6 @@
+# release-plz 配置：单 crate 项目，默认 tag 名 `v{{ version }}` 与 release.yml
+# 的 `v*` 触发规则一致，无需另行设置。
+[workspace]
+# GitHub Release 由 release.yml 在三平台构建完成后创建（带二进制和校验和），
+# release-plz 只负责发布 crates.io 和推 tag，避免创建出没有产物的空 Release。
+git_release_enable = false
