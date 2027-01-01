@@ -176,28 +176,47 @@ fn open_native(path: &Path, target: OpenTarget, lang: Language) -> Result<()> {
     )
 }
 
+struct WslAttempt {
+    program: String,
+    args: Vec<String>,
+    /// explorer.exe 打开成功后也常返回非零退出码，不能以退出码判定失败。
+    accept_nonzero_exit: bool,
+}
+
+fn is_wsl_attempt_success(status: &std::process::ExitStatus, accept_nonzero_exit: bool) -> bool {
+    status.success() || accept_nonzero_exit
+}
+
 fn open_via_wsl(path: &Path, target: OpenTarget, lang: Language) -> Result<()> {
     let windows_path = to_windows_path(path).display().to_string();
     let mut tried = Vec::new();
-    for (spec, args) in wsl_attempts(&windows_path) {
-        let Ok(bin) = which::which(&spec) else {
-            tried.push(spec);
+    for attempt in wsl_attempts(&windows_path) {
+        let WslAttempt {
+            program,
+            args,
+            accept_nonzero_exit,
+        } = attempt;
+        let Ok(bin) = which::which(&program) else {
+            tried.push(program);
             continue;
         };
         let mut command = Command::new(&bin);
         command.args(&args);
         match command.status() {
-            Ok(status) if status.success() => {
-                debug_log!("platform::open_via_wsl: 已通过 `{spec}` 打开 {windows_path}");
+            Ok(status) if is_wsl_attempt_success(&status, accept_nonzero_exit) => {
+                if !status.success() {
+                    debug_log!("platform::open_via_wsl: `{program}` 退出码 {status}，按成功处理");
+                }
+                debug_log!("platform::open_via_wsl: 已通过 `{program}` 打开 {windows_path}");
                 return Ok(());
             }
             Ok(status) => {
-                debug_log!("platform::open_via_wsl: `{spec}` 退出码 {status}");
-                tried.push(format!("{spec}({status})"));
+                debug_log!("platform::open_via_wsl: `{program}` 退出码 {status}");
+                tried.push(format!("{program}({status})"));
             }
             Err(err) => {
-                debug_log!("platform::open_via_wsl: `{spec}` 启动失败: {err}");
-                tried.push(format!("{spec}({err})"));
+                debug_log!("platform::open_via_wsl: `{program}` 启动失败: {err}");
+                tried.push(format!("{program}({err})"));
             }
         }
     }
@@ -207,20 +226,30 @@ fn open_via_wsl(path: &Path, target: OpenTarget, lang: Language) -> Result<()> {
     )
 }
 
-fn wsl_attempts(windows_path: &str) -> Vec<(String, Vec<String>)> {
+fn wsl_attempts(windows_path: &str) -> Vec<WslAttempt> {
     let path = windows_path.to_string();
     let ps = || powershell_args(&path);
     let cmd = || cmd_args(&path);
+    let attempt = |program: &str, args: Vec<String>| WslAttempt {
+        program: program.to_string(),
+        args,
+        accept_nonzero_exit: false,
+    };
+    let explorer = |program: &str| WslAttempt {
+        program: program.to_string(),
+        args: vec![path.clone()],
+        accept_nonzero_exit: true,
+    };
     vec![
-        ("wslview".to_string(), vec![path.clone()]),
-        ("powershell.exe".to_string(), ps()),
-        ("pwsh.exe".to_string(), ps()),
-        ("cmd.exe".to_string(), cmd()),
-        ("explorer.exe".to_string(), vec![path.clone()]),
-        (POWERSHELL_ABS.to_string(), ps()),
-        (PWSH_ABS.to_string(), ps()),
-        (CMD_ABS.to_string(), cmd()),
-        (EXPLORER_ABS.to_string(), vec![path]),
+        attempt("wslview", vec![path.clone()]),
+        attempt("powershell.exe", ps()),
+        attempt("pwsh.exe", ps()),
+        attempt("cmd.exe", cmd()),
+        explorer("explorer.exe"),
+        attempt(POWERSHELL_ABS, ps()),
+        attempt(PWSH_ABS, ps()),
+        attempt(CMD_ABS, cmd()),
+        explorer(EXPLORER_ABS),
     ]
 }
 
@@ -232,4 +261,45 @@ fn powershell_args(path: &str) -> Vec<String> {
 
 fn cmd_args(path: &str) -> Vec<String> {
     ["/C", "start", "", path].map(str::to_string).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::ExitStatus;
+
+    #[cfg(unix)]
+    fn exit_status(code: i32) -> ExitStatus {
+        use std::os::unix::process::ExitStatusExt;
+        ExitStatus::from_raw(code << 8)
+    }
+
+    #[cfg(windows)]
+    fn exit_status(code: i32) -> ExitStatus {
+        use std::os::windows::process::ExitStatusExt;
+        ExitStatus::from_raw(code as u32)
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn nonzero_exit_only_accepted_when_flagged() {
+        assert!(is_wsl_attempt_success(&exit_status(0), false));
+        assert!(!is_wsl_attempt_success(&exit_status(1), false));
+        assert!(is_wsl_attempt_success(&exit_status(1), true));
+    }
+
+    #[test]
+    fn explorer_attempts_accept_nonzero_exit() {
+        let attempts = wsl_attempts(r"C:\notes\demo.md");
+        for attempt in &attempts {
+            let is_explorer = attempt.program == "explorer.exe" || attempt.program == EXPLORER_ABS;
+            assert_eq!(
+                attempt.accept_nonzero_exit, is_explorer,
+                "{}",
+                attempt.program
+            );
+        }
+        assert!(attempts.iter().any(|a| a.program == "explorer.exe"));
+        assert!(attempts.iter().any(|a| a.program == EXPLORER_ABS));
+    }
 }
