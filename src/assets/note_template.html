@@ -6,9 +6,11 @@
     <meta name="color-scheme" content="dark light">
     <!-- 笔记内容（尤其是 AI 生成的）是不可信输入。渲染层已把原始 HTML 降级为
          纯文本，这里再加一层 CSP 兜底，顺带挡住 markdown 链接里的 javascript:
-         等脚本路径。img-src 放宽到 data/http/https，避免笔记里的配图被拦掉。 -->
+         等脚本路径。图片只允许 data: 内联数据，避免 AI 笔记通过远程图片
+         嵌入追踪像素或发起任意网络请求；referrer 也一并禁用。 -->
+    <meta name="referrer" content="no-referrer">
     <meta http-equiv="Content-Security-Policy"
-          content="default-src 'none'; style-src 'unsafe-inline'; img-src data: https: http:">
+          content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
     <title>{{command}} · gg</title>
     <style>
         /* 颜色只在下面两个主题块里定义：任何规则内的字面量颜色都是 bug，

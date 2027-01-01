@@ -377,6 +377,21 @@ mod tests {
     }
 
     #[test]
+    fn template_blocks_remote_images_and_referrer_leaks() {
+        assert!(
+            TEMPLATE.contains(r#"<meta name="referrer" content="no-referrer">"#),
+            "模板应禁用 referrer"
+        );
+        assert!(
+            TEMPLATE.contains("img-src data:\""),
+            "CSP 图片策略应只允许 data: 内联图片"
+        );
+        for remote in ["img-src data: https:", "img-src data: http:"] {
+            assert!(!TEMPLATE.contains(remote), "CSP 不应允许远程图片: {remote}");
+        }
+    }
+
+    #[test]
     fn markdown_options_and_task_list_markup_work() {
         let markdown = "# 标题 {#custom-id}\n\n~~删除~~\n\n- [ ] 待办\n- [x] 完成\n\n引号 \"测试\" 与 -- 破折号\n\n脚注[^1]\n\n[^1]: 脚注内容\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
         let html = render(markdown);
