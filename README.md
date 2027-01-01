@@ -1,5 +1,7 @@
 # gg
 
+[简体中文](README.md) | [English](README.en.md)
+
 > 让 man 文档为你而生长
 
 `gg` 是一个像 `man` 一样的个人命令笔记查询工具。
