@@ -2,26 +2,26 @@
 name = "gg"
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "像 man 一样查询你自己的命令笔记 / Query your own command notes like man"
 license = "MIT"
-repository = "https://github.com/wmjim/gg"
+repository = "https://github.com/yunforge/gg"
 readme = "README.md"
 keywords = ["cli", "notes", "man", "markdown", "cheatsheet"]
 categories = ["command-line-utilities"]
 
 [dependencies]
-anyhow = "1.0.104"
-clap = { version = "4.6.7", features = ["derive"] }
+anyhow = "1.0.106"
+clap = { version = "4.6.10", features = ["derive"] }
 dirs = "7.0.0"
 humantime = "2.4.0"
-pulldown-cmark = "0.13.4"
-serde = { version = "1.0.229", features = ["derive"] }
+pulldown-cmark = "0.13.6"
+serde = { version = "1.0.230", features = ["derive"] }
 strsim = "0.11.1"
 tempfile = "3.27.0"
 terminal_size = "0.4.4"
-toml = "1.1.6"
-which = "8.0.6"
+toml = "1.2.3"
+which = "8.0.7"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
