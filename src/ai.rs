@@ -92,7 +92,6 @@ impl AiCommand {
     }
 
     /// 生成带提示词参数的 `Command`。
-    /// 生成带提示词参数的 `Command`。
     ///
     /// 走 `Program::command()` 而不是自己 `Command::new(bin)`：Windows 上
     /// `.cmd` 后端必须经 `cmd.exe` 转发，这里不能绕过那层处理。

@@ -224,7 +224,7 @@ pub fn command(lang: Language) -> Command {
 /// clap 的分组标题要求 `&'static str`，而文案在运行时才确定语言。
 /// 每个进程最多泄漏几个短字符串，代价可忽略。
 fn leak(value: String) -> &'static str {
-    Box::leak(value.into_boxed_str())
+    value.leak()
 }
 
 #[cfg(test)]

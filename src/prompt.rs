@@ -77,10 +77,10 @@ impl Prompter for ConsolePrompter {
                 return Ok(options[0].to_string());
             }
 
-            if let Ok(number) = answer.parse::<usize>() {
-                if number >= 1 && number <= options.len() {
-                    return Ok(options[number - 1].to_string());
-                }
+            if let Ok(number) = answer.parse::<usize>()
+                && (1..=options.len()).contains(&number)
+            {
+                return Ok(options[number - 1].to_string());
             }
 
             if let Some(hit) = options

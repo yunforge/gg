@@ -88,11 +88,10 @@ impl Default for AppConfig {
 
 impl AppConfig {
     pub fn load(lang: Language) -> Result<Self> {
-        let path = match config_path(lang) {
-            Ok(path) => path,
-            // 拿不到配置目录时按「没有配置」处理：需要写入或定位笔记目录时
-            // 会由 save / resolve_notes_dir 报出真正的原因。
-            Err(_) => return Ok(Self::default()),
+        // 拿不到配置目录时按「没有配置」处理：需要写入或定位笔记目录时
+        // 会由 save / resolve_notes_dir 报出真正的原因。
+        let Ok(path) = config_path(lang) else {
+            return Ok(Self::default());
         };
         load_from(&path, lang)
     }
@@ -205,16 +204,15 @@ pub fn peek_language() -> Language {
 fn language_from_args(args: impl IntoIterator<Item = String>) -> Option<Language> {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        if let Some(value) = arg.strip_prefix("--lang=") {
-            if let Some(lang) = Language::parse(value) {
-                return Some(lang);
-            }
-        } else if arg == "--lang" {
-            if let Some(value) = args.next() {
-                if let Some(lang) = Language::parse(&value) {
-                    return Some(lang);
-                }
-            }
+        if let Some(value) = arg.strip_prefix("--lang=")
+            && let Some(lang) = Language::parse(value)
+        {
+            return Some(lang);
+        } else if arg == "--lang"
+            && let Some(value) = args.next()
+            && let Some(lang) = Language::parse(&value)
+        {
+            return Some(lang);
         }
     }
     None

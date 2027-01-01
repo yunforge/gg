@@ -37,8 +37,7 @@ pub fn is_wsl() -> bool {
     std::env::var_os("WSL_DISTRO_NAME").is_some()
         || std::env::var_os("WSL_INTEROP").is_some()
         || std::fs::read_to_string("/proc/version")
-            .map(|version| version.to_lowercase().contains("microsoft"))
-            .unwrap_or(false)
+            .is_ok_and(|version| version.to_ascii_lowercase().contains("microsoft"))
 }
 
 pub fn to_windows_path(path: &Path) -> PathBuf {

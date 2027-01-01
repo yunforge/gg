@@ -241,10 +241,10 @@ fn validate_output_flags(parts: &CliParts, lang: Language) -> Result<()> {
 
 /// clap 的 `print_help` 同样会在下游关闭管道时报错，这里一并吸收。
 fn print_help(lang: Language) -> Result<()> {
-    if let Err(err) = crate::cli::command(lang).print_help() {
-        if !crate::utils::output::is_broken_pipe(&err) {
-            return Err(err).context(lang.help_print_failed());
-        }
+    if let Err(err) = crate::cli::command(lang).print_help()
+        && !crate::utils::output::is_broken_pipe(&err)
+    {
+        return Err(err).context(lang.help_print_failed());
     }
     Ok(())
 }

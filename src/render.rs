@@ -224,8 +224,7 @@ fn prune_stale_render_files(dir: &Path, max_age: Duration) {
         let is_render_artifact = path
             .file_name()
             .and_then(|name| name.to_str())
-            .map(|name| name.starts_with("gg-render-") && name.ends_with(".html"))
-            .unwrap_or(false);
+            .is_some_and(|name| name.starts_with("gg-render-") && name.ends_with(".html"));
         if !is_render_artifact {
             continue;
         }
@@ -248,26 +247,22 @@ const TEMPLATE: &str = include_str!("assets/note_template.html");
 /// 把 Markdown 与元信息填进模板。
 ///
 /// `{{body}}` 必须最后替换：否则笔记正文里若出现 `{{lang}}` 之类的字面量
-/// 会被当成占位符二次展开。
+/// 会被当成占位符二次展开。命令名会进 `<title>` 与 HTML 文本，需要转义，
+/// 否则 `gg '<x>'` 之类的命令名会破坏文档结构。
 fn convert_md_to_html(markdown: &str, lang: Language, command: &str) -> String {
     TEMPLATE
         .replace("{{lang}}", lang.code())
-        .replace("{{command}}", &html_escape(command))
+        .replace("{{command}}", &syntax::escape_html(command))
         .replace("{{body}}", &markdown_to_html_body(markdown))
 }
 
-/// 命令名会进 `<title>` 与 HTML 文本，需要转义，否则 `gg '<x>'` 之类
-/// 的命令名会破坏文档结构。
-use crate::utils::syntax::escape_html as html_escape;
-
 fn markdown_to_html_body(markdown: &str) -> String {
-    let mut options = Options::empty();
-    options.insert(Options::ENABLE_TABLES);
-    options.insert(Options::ENABLE_STRIKETHROUGH);
-    options.insert(Options::ENABLE_TASKLISTS);
-    options.insert(Options::ENABLE_FOOTNOTES);
-    options.insert(Options::ENABLE_HEADING_ATTRIBUTES);
-    options.insert(Options::ENABLE_SMART_PUNCTUATION);
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_HEADING_ATTRIBUTES
+        | Options::ENABLE_SMART_PUNCTUATION;
 
     // 原始 HTML 必须在代码块高亮**之前**降级为纯文本：highlight_code_blocks
     // 会把自己产出的、可信的 `Event::Html` 塞进事件流，顺序反了会连它们

@@ -203,25 +203,16 @@ mod tests {
     use std::fs;
 
     fn fake_editor(temp: &Path, name: &str, body: &str) -> std::path::PathBuf {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::PermissionsExt;
 
-            let path = temp.join(name);
-            fs::write(&path, body).expect("写假编辑器");
-            let mut perm = fs::metadata(&path).expect("stat").permissions();
-            perm.set_mode(0o755);
-            fs::set_permissions(&path, perm).expect("chmod");
-            path
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (temp, name, body);
-            unimplemented!("仅用于 unix 测试")
-        }
+        let path = temp.join(name);
+        fs::write(&path, body).expect("写假编辑器");
+        let mut perm = fs::metadata(&path).expect("stat").permissions();
+        perm.set_mode(0o755);
+        fs::set_permissions(&path, perm).expect("chmod");
+        path
     }
 
-    #[cfg(unix)]
     fn note_in(temp: &Path) -> std::path::PathBuf {
         let note = temp.join("ls.md");
         fs::write(&note, "# ls\n").expect("写笔记");
@@ -232,7 +223,6 @@ mod tests {
     /// 导致 exec 得到 ETXTBSY（Text file busy）。
     /// 这是测试环境的竞态（并行用例会 fork 出 `sleep` 等进程），
     /// 不是被测代码的问题，退避重试即可。
-    #[cfg(unix)]
     fn retry_on_text_file_busy<T>(
         mut action: impl FnMut() -> std::result::Result<T, EditorFailure>,
     ) -> std::result::Result<T, EditorFailure> {
@@ -250,7 +240,6 @@ mod tests {
         unreachable!("循环内必返回")
     }
 
-    #[cfg(unix)]
     fn open_with_retry(
         launcher: &dyn EditorLauncher,
         path: &Path,
@@ -262,7 +251,6 @@ mod tests {
         })
     }
 
-    #[cfg(unix)]
     fn is_text_file_busy(err: &anyhow::Error) -> bool {
         err.chain().any(|cause| {
             cause
@@ -271,7 +259,6 @@ mod tests {
         })
     }
 
-    #[cfg(unix)]
     #[test]
     fn configured_editor_receives_path_as_argument() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -290,7 +277,6 @@ mod tests {
         assert_eq!(recorded, note.display().to_string());
     }
 
-    #[cfg(unix)]
     #[test]
     fn configured_editor_with_flags_is_split_correctly() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -314,7 +300,6 @@ mod tests {
         assert_eq!(recorded, format!("-w|{}", note.display()));
     }
 
-    #[cfg(unix)]
     #[test]
     fn missing_editor_is_reported_as_not_installed() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -331,7 +316,6 @@ mod tests {
 
     /// 编辑器确实运行过，只是退出码非 0（例如 vim 的 `:cq`）。
     /// 这必须与「没装」区分开，否则会误报「编辑器不存在」。
-    #[cfg(unix)]
     #[test]
     fn non_zero_exit_is_reported_as_run_failed_not_missing() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -352,7 +336,6 @@ mod tests {
     }
 
     /// 执行失败时不得回退到其它编辑器：用户已经看到自己的编辑器了。
-    #[cfg(unix)]
     #[test]
     fn run_failure_propagates_instead_of_falling_back() {
         let temp = tempfile::tempdir().expect("tempdir");

@@ -100,8 +100,7 @@ impl Program {
         self.bin
             .extension()
             .and_then(|ext| ext.to_str())
-            .map(|ext| matches!(ext.to_ascii_lowercase().as_str(), "cmd" | "bat"))
-            .unwrap_or(false)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
     }
 
     /// 把参数与附加路径拼成命令行字符串，仅用于错误提示。
@@ -223,10 +222,10 @@ fn resolve_by_longest_prefix(tokens: &[String]) -> Option<Program> {
 }
 
 fn expand_tilde(spec: &str) -> PathBuf {
-    if let Some(rest) = spec.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            return home.join(rest);
-        }
+    if let Some(rest) = spec.strip_prefix("~/")
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.join(rest);
     }
     PathBuf::from(spec)
 }
