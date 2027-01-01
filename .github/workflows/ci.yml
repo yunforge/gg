@@ -101,6 +101,24 @@ jobs:
       - run: cargo check --locked --all-targets --target x86_64-pc-windows-msvc
       - run: cargo check --locked --all-targets --target aarch64-apple-darwin
 
+  msrv:
+    # Cargo.toml 声明 rust-version = "1.88"，是活跃约束（曾专门提交提升过）。
+    # 依赖升级或新代码用新 API 都可能悄悄抬高实际 MSRV，这里单独验证。
+    name: MSRV 1.88
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # action 固定 SHA，工具链由 with 指定
+        with:
+          toolchain: "1.88"
+      - uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          key: msrv-1.88
+      # 不加 --all-features：feature 组合的 MSRV 破坏同样算破坏，但当前无 feature。
+      - run: cargo check --locked --all-targets
+      - run: cargo test --locked --all-targets
+
   test:
     # 项目包含三套平台分支（终端编辑器 / WSL 互操作 / Windows .cmd 转发），
     # 单平台跑绿不代表可用，必须矩阵覆盖。
